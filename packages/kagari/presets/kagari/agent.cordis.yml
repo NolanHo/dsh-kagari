@@ -305,6 +305,12 @@
     # 同在 admission 隔离域内复用 kagariAdmission.judge 防止绕过安全规则。
     - id: kagari-action-fusion
       name: ./plugins/sol-pi/action-fusion.js
+    # 中文：Hybrid PTC（opt-in）：默认关闭以保持 kagari 默认工具面不变；开启后与直接工具共存并注册 `run_code`，
+    # 同在 admission 隔离域内复用 kagariAdmission.judge 防止子调用绕过安全规则。
+    - id: kagari-hybrid-ptc
+      name: ./plugins/sol-pi/hybrid-ptc.js
+      config:
+        enabled: false
 
 - id: kagari-watchdog
   name: ./plugins/watchdog/index.js

@@ -71,12 +71,25 @@ export interface EconomicCompactLedgerEntry {
   readonly timestamp?: string;
 }
 
+/** Hybrid PTC (`run_code`) telemetry record. */
+export interface HybridPtcLedgerEntry {
+  readonly kind: "hybrid_ptc";
+  readonly description?: string;
+  readonly subCalls: number;
+  readonly parallelPeak: number;
+  readonly durationMs: number;
+  readonly outcome: "succeeded" | "failed" | "timeout";
+  readonly reason?: string;
+  readonly timestamp?: string;
+}
+
 /** Discriminated union of all SoL-Pi efficiency telemetry records. */
 export type EfficiencyLedgerEntry =
   | ActionFusionLedgerEntry
   | ObservationPackLedgerEntry
   | EvidenceReducerLedgerEntry
-  | EconomicCompactLedgerEntry;
+  | EconomicCompactLedgerEntry
+  | HybridPtcLedgerEntry;
 
 /** Stored ledger entry guaranteed to carry an ISO-8601 `timestamp`. */
 export type EfficiencyLedgerRecord = EfficiencyLedgerEntry & {
@@ -91,6 +104,7 @@ export interface EfficiencyLedgerSummary {
     readonly observation_pack: number;
     readonly evidence_reducer: number;
     readonly economic_compact: number;
+    readonly hybrid_ptc: number;
   };
   readonly actionFusion: {
     readonly total: number;
@@ -119,6 +133,15 @@ export interface EfficiencyLedgerSummary {
     readonly defer: number;
     readonly windowOverride: number;
     readonly totalSavingTokens: number;
+  };
+  readonly hybridPtc: {
+    readonly total: number;
+    readonly succeeded: number;
+    readonly failed: number;
+    readonly timeout: number;
+    readonly totalSubCalls: number;
+    readonly maxParallelPeak: number;
+    readonly totalDurationMs: number;
   };
 }
 
@@ -179,6 +202,17 @@ function boundRecordForLine(record: EfficiencyLedgerRecord, maxLineBytes: number
           : { reason: truncateUtf8(record.reason, fieldBudget) }),
       };
       break;
+    case "hybrid_ptc":
+      bounded = {
+        ...record,
+        ...(record.description === undefined
+          ? {}
+          : { description: truncateUtf8(record.description, fieldBudget) }),
+        ...(record.reason === undefined
+          ? {}
+          : { reason: truncateUtf8(record.reason, fieldBudget) }),
+      };
+      break;
   }
 
   const trimmed = JSON.stringify(bounded);
@@ -228,6 +262,14 @@ export class EfficiencyLedger {
   private deferCount = 0;
   private windowOverrideCount = 0;
   private compactSavingTokens = 0;
+
+  private hybridPtcTotal = 0;
+  private hybridPtcSucceeded = 0;
+  private hybridPtcFailed = 0;
+  private hybridPtcTimeout = 0;
+  private hybridPtcTotalSubCalls = 0;
+  private hybridPtcMaxParallelPeak = 0;
+  private hybridPtcDurationMs = 0;
 
   constructor(config: EfficiencyLedgerConfig = {}) {
     this.enabled = config.enabled !== false;
@@ -279,6 +321,7 @@ export class EfficiencyLedger {
         observation_pack: this.obsArchived + this.obsDeduped + this.obsPacked + this.obsRecalled,
         evidence_reducer: this.reducerAccepted + this.reducerSkipped + this.reducerFallback,
         economic_compact: this.compactCount + this.deferCount + this.windowOverrideCount,
+        hybrid_ptc: this.hybridPtcTotal,
       },
       actionFusion: {
         total: this.actionFusionTotal,
@@ -307,6 +350,15 @@ export class EfficiencyLedger {
         defer: this.deferCount,
         windowOverride: this.windowOverrideCount,
         totalSavingTokens: this.compactSavingTokens,
+      },
+      hybridPtc: {
+        total: this.hybridPtcTotal,
+        succeeded: this.hybridPtcSucceeded,
+        failed: this.hybridPtcFailed,
+        timeout: this.hybridPtcTimeout,
+        totalSubCalls: this.hybridPtcTotalSubCalls,
+        maxParallelPeak: this.hybridPtcMaxParallelPeak,
+        totalDurationMs: this.hybridPtcDurationMs,
       },
     };
   }
@@ -342,6 +394,18 @@ export class EfficiencyLedger {
         if (record.decision === "compact" || record.decision === "window_override") {
           this.compactSavingTokens += Math.max(0, record.savingTokens);
         }
+        break;
+      case "hybrid_ptc":
+        this.hybridPtcTotal += 1;
+        this.hybridPtcTotalSubCalls += Math.max(0, record.subCalls);
+        this.hybridPtcMaxParallelPeak = Math.max(
+          this.hybridPtcMaxParallelPeak,
+          Math.max(0, record.parallelPeak),
+        );
+        this.hybridPtcDurationMs += Math.max(0, record.durationMs);
+        if (record.outcome === "succeeded") this.hybridPtcSucceeded += 1;
+        else if (record.outcome === "timeout") this.hybridPtcTimeout += 1;
+        else this.hybridPtcFailed += 1;
         break;
     }
   }

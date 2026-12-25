@@ -6,6 +6,7 @@
 export * as actionFusionPlugin from "./action-fusion.ts";
 export * as economicCompactPlugin from "./economic-compact.ts";
 export * as evidenceReducerPlugin from "./evidence-reducer.ts";
+export * as hybridPtcPlugin from "./hybrid-ptc.ts";
 export * as observationPackPlugin from "./observation-pack.ts";
 
 export {
@@ -17,6 +18,7 @@ export {
   type EfficiencyLedgerRecord,
   type EfficiencyLedgerSummary,
   type EvidenceReducerLedgerEntry,
+  type HybridPtcLedgerEntry,
   type ObservationPackLedgerEntry,
 } from "./ledger.ts";
 
@@ -107,3 +109,22 @@ export {
   type EconomicSessionState,
   type ResolvedEconomicCompactConfig,
 } from "./economic-compact.ts";
+
+export {
+  DEFAULT_MAX_OUTPUT_BYTES,
+  DEFAULT_MAX_PARALLEL_SUB_CALLS,
+  DEFAULT_MAX_SUB_CALLS,
+  DEFAULT_MAX_TIMEOUT_MS,
+  DEFAULT_TIMEOUT_MS,
+  HYBRID_PTC_PROMPT_TEXT,
+  HYBRID_PTC_SECTION_NAME,
+  HYBRID_PTC_SECTION_ORDER,
+  MIN_TIMEOUT_FLOOR_MS,
+  apply as applyHybridPtc,
+  inject as hybridPtcInject,
+  name as hybridPtcName,
+  renderRunCodeResult,
+  type HybridPtcConfig,
+  type RunCodeArgs,
+  type RunCodeResult,
+} from "./hybrid-ptc.ts";

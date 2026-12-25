@@ -95,6 +95,10 @@
         strictRlHygiene: true
     - id: kagari-action-fusion
       name: ./plugins/sol-pi/action-fusion.js
+    - id: kagari-hybrid-ptc
+      name: ./plugins/sol-pi/hybrid-ptc.js
+      config:
+        enabled: true
 
 # ── task tracking ───────────────────────────────────────────────────────────
 

@@ -5,21 +5,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { loadPreset, loadRlPreset } from "../lib/preset.js";
 import {
   EfficiencyLedger,
   EconomicCompactionController,
   FileMutationQueue,
   HARD_MAX_RECALL_BYTES,
   HARD_MAX_RECALL_LINES,
+  HYBRID_PTC_SECTION_NAME,
+  HYBRID_PTC_SECTION_ORDER,
   ObservationPackStore,
   RECEIPT_SCHEMA,
   applyActionFusion,
   applyEconomicCompact,
   applyEvidenceReducer,
+  applyHybridPtc,
   applyObservationPack,
   evaluateCompaction,
   extractDeterministicReceipt,
   renderEditAndRunResult,
+  renderRunCodeResult,
   sha256File,
   validateReceipt,
 } from "../lib/plugins/sol-pi/index.js";
@@ -1075,4 +1080,301 @@ test("Economic Compaction plugin provides kagariEconomicCompact and resets sessi
   h.fireDisposed({ agent: { id: "agent-z", session: { header: { id: "sess-z" } } } });
   assert.equal(controller.getState("sess-z").priorCompactionCount, 0);
   assert.equal(controller.getState("sess-z").carriedDebtTokens, 0);
+});
+
+// ============================================================================
+// 6. Hybrid PTC (`kagari-hybrid-ptc` / `run_code`)
+// ============================================================================
+
+function attachMockSystemPrompt(h) {
+  const sections = new Map();
+  const systemPrompt = {
+    section(def) {
+      sections.set(def.name, def);
+      return () => sections.delete(def.name);
+    },
+  };
+  h.provided.set("systemPrompt", systemPrompt);
+  return { sections, systemPrompt };
+}
+
+function findPresetRow(rows, id) {
+  for (const row of rows) {
+    if (row.id === id) return row;
+    if (Array.isArray(row.config)) {
+      const nested = findPresetRow(row.config, id);
+      if (nested !== undefined) return nested;
+    }
+  }
+  return undefined;
+}
+
+test("Hybrid PTC with enabled: false (or omitted) registers zero tools and zero prompt sections", () => {
+  const h1 = createMockContext();
+  const prompt1 = attachMockSystemPrompt(h1);
+  applyHybridPtc(h1.ctx);
+  assert.equal(h1.tools.has("run_code"), false);
+  assert.equal(prompt1.sections.size, 0);
+
+  const h2 = createMockContext();
+  const prompt2 = attachMockSystemPrompt(h2);
+  applyHybridPtc(h2.ctx, { enabled: false });
+  assert.equal(h2.tools.has("run_code"), false);
+  assert.equal(prompt2.sections.size, 0);
+});
+
+test("Hybrid PTC runs Promise.all([tools.read, tools.grep]) concurrently, tracks parallelPeak >= 2, captures inspect/console output, and disposes cleanly", async () => {
+  const ledger = new EfficiencyLedger();
+  const h = createMockContext();
+  const { sections } = attachMockSystemPrompt(h);
+
+  let active = 0;
+  let observedPeak = 0;
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  h.tools.set("read", {
+    name: "read",
+    output: {
+      render: (_args, val) => [{ type: "text", text: `READ:${val.path}:${val.body}` }],
+    },
+    async execute(args) {
+      active += 1;
+      observedPeak = Math.max(observedPeak, active);
+      await delay(30);
+      active -= 1;
+      return { path: args.file_path, body: "alpha\nbeta" };
+    },
+  });
+
+  h.tools.set("grep", {
+    name: "grep",
+    async execute(args) {
+      active += 1;
+      observedPeak = Math.max(observedPeak, active);
+      await delay(30);
+      active -= 1;
+      return { content: [{ type: "text", text: `GREP:${args.pattern}:3` }] };
+    },
+  });
+
+  applyHybridPtc(h.ctx, { enabled: true, ledger, maxParallelSubCalls: 4 });
+
+  const runCode = h.tools.get("run_code");
+  assert.ok(runCode, "run_code tool must be registered when enabled: true");
+  assert.deepEqual(runCode.parameters.required, ["code", "description"]);
+
+  const section = sections.get(HYBRID_PTC_SECTION_NAME);
+  assert.ok(section, "kagari:hybrid-ptc prompt section must be registered");
+  assert.equal(section.order, HYBRID_PTC_SECTION_ORDER);
+  assert.match(section.text, /run_code/);
+  assert.match(section.text, /Promise\.all/);
+  assert.match(section.text, /inspect/);
+
+  const result = await runCode.execute(
+    {
+      description: "Read file and grep pattern in parallel",
+      code: `
+        const [a, b] = await Promise.all([
+          tools.read({ file_path: "src/a.ts" }),
+          tools.grep({ pattern: "TODO" }),
+        ]);
+        inspect("parallel:", a, b);
+        console.log({ ok: true });
+      `,
+    },
+    {},
+  );
+
+  assert.equal(result.subCalls, 2);
+  assert.ok(result.parallelPeak >= 2, `expected parallelPeak >= 2, got ${result.parallelPeak}`);
+  assert.ok(observedPeak >= 2, `expected real concurrent execution, got peak ${observedPeak}`);
+  assert.equal(result.outputTruncated, false);
+  assert.deepEqual(result.logs, ["parallel: READ:src/a.ts:alpha\nbeta GREP:TODO:3", '{"ok":true}']);
+
+  const rendered = renderRunCodeResult(result);
+  assert.match(rendered, /READ:src\/a\.ts:alpha/);
+  assert.match(rendered, /GREP:TODO:3/);
+
+  const summary = ledger.summary();
+  assert.equal(summary.byKind.hybrid_ptc, 1);
+  assert.equal(summary.hybridPtc.succeeded, 1);
+  assert.equal(summary.hybridPtc.totalSubCalls, 2);
+  assert.ok(summary.hybridPtc.maxParallelPeak >= 2);
+
+  // Bounded UTF-8 truncation test.
+  const hSmall = createMockContext();
+  applyHybridPtc(hSmall.ctx, { enabled: true, maxOutputBytes: 12 });
+  const smallResult = await hSmall.tools.get("run_code").execute(
+    {
+      description: "Verify bounded UTF-8 output truncation",
+      code: 'inspect("hello世界world"); inspect("dropped");',
+    },
+    {},
+  );
+  assert.equal(smallResult.outputTruncated, true);
+  assert.ok(Buffer.byteLength(smallResult.logs.join("\n"), "utf8") <= 12);
+  assert.doesNotMatch(smallResult.logs.join("\n"), /\uFFFD/);
+
+  // Collision guard: existing run_code is never overwritten.
+  const hExisting = createMockContext();
+  const existingTool = { name: "run_code", async execute() {} };
+  hExisting.tools.set("run_code", existingTool);
+  applyHybridPtc(hExisting.ctx, { enabled: true });
+  assert.equal(hExisting.tools.get("run_code"), existingTool);
+
+  // Lifecycle cleanup disposes both tool and prompt section.
+  h.dispose();
+  assert.equal(h.tools.has("run_code"), false);
+  assert.equal(sections.has(HYBRID_PTC_SECTION_NAME), false);
+});
+
+test("Hybrid PTC refuses recursive tools.run_code and unknown tools cleanly", async () => {
+  const ledger = new EfficiencyLedger();
+  const h = createMockContext();
+  applyHybridPtc(h.ctx, { enabled: true, ledger });
+  const runCode = h.tools.get("run_code");
+
+  await assert.rejects(
+    () =>
+      runCode.execute(
+        {
+          description: "Attempt recursive run_code call",
+          code: 'await tools.run_code({ code: "inspect(1)", description: "nested" });',
+        },
+        {},
+      ),
+    /recursive call to "run_code" is not allowed/,
+  );
+
+  await assert.rejects(
+    () =>
+      runCode.execute(
+        {
+          description: "Attempt unknown tool call",
+          code: "await tools.nonexistent_tool({ x: 1 });",
+        },
+        {},
+      ),
+    /unknown tool "nonexistent_tool"/,
+  );
+
+  assert.equal(ledger.summary().hybridPtc.failed, 2);
+});
+
+test("Hybrid PTC enforces maxSubCalls, kagariAdmission on tools.bash, and timeout", async () => {
+  const ledger = new EfficiencyLedger();
+  let bashExecuted = 0;
+  const h = createMockContext({
+    admissionVerdict: (cmd) =>
+      cmd.includes("rm -rf")
+        ? { policy: "forbidden", id: "deny-rm", reason: "destructive delete forbidden" }
+        : { policy: "allow" },
+  });
+
+  h.tools.set("read", {
+    name: "read",
+    async execute(args) {
+      return `content:${args.file_path}`;
+    },
+  });
+  h.tools.set("bash", {
+    name: "bash",
+    async execute(args) {
+      bashExecuted += 1;
+      return `ran:${args.command}`;
+    },
+  });
+
+  applyHybridPtc(h.ctx, {
+    enabled: true,
+    ledger,
+    maxSubCalls: 2,
+    maxTimeoutMs: 120,
+    defaultTimeoutMs: 120,
+  });
+  const runCode = h.tools.get("run_code");
+
+  // 1. Enforces maxSubCalls.
+  await assert.rejects(
+    () =>
+      runCode.execute(
+        {
+          description: "Exceed maxSubCalls limit",
+          code: `
+            await tools.read({ file_path: "a" });
+            await tools.read({ file_path: "b" });
+            await tools.read({ file_path: "c" });
+          `,
+        },
+        {},
+      ),
+    /maxSubCalls limit \(2\) exceeded/,
+  );
+
+  // 2. Enforces kagariAdmission forbidden check on tools.bash without executing bash.
+  await assert.rejects(
+    () =>
+      runCode.execute(
+        {
+          description: "Attempt forbidden bash command",
+          code: 'await tools.bash({ command: "rm -rf /tmp/fake" });',
+        },
+        {},
+      ),
+    /bash blocked by admission forbidden \(deny-rm\)/,
+  );
+  assert.equal(bashExecuted, 0);
+
+  // Allowed bash command succeeds.
+  const okBash = await runCode.execute(
+    {
+      description: "Run allowed bash command",
+      code: 'inspect(await tools.bash({ command: "echo hi" }));',
+    },
+    {},
+  );
+  assert.equal(bashExecuted, 1);
+  assert.deepEqual(okBash.logs, ["ran:echo hi"]);
+
+  // 3. Enforces hard wall-clock timeout and records timeout outcome.
+  await assert.rejects(
+    () =>
+      runCode.execute(
+        {
+          description: "Trigger timeout on slow async work",
+          code: "await new Promise((resolve) => setTimeout(resolve, 2000));",
+          timeoutMs: 80,
+        },
+        {},
+      ),
+    /timed out/,
+  );
+
+  const summary = ledger.summary();
+  assert.equal(summary.hybridPtc.succeeded, 1);
+  assert.equal(summary.hybridPtc.failed, 2);
+  assert.equal(summary.hybridPtc.timeout, 1);
+});
+
+test("loadRlPreset and loadPreset toggle kagari-hybrid-ptc.config.enabled via hybridPtc override", () => {
+  const rlDefault = loadRlPreset();
+  const rlRow = findPresetRow(rlDefault.plugins, "kagari-hybrid-ptc");
+  assert.ok(rlRow, "kagari-rl must mount kagari-hybrid-ptc inside admission group");
+  assert.equal(rlRow.config.enabled, true);
+
+  const rlDisabled = loadRlPreset({ hybridPtc: { enabled: false } });
+  const rlDisabledRow = findPresetRow(rlDisabled.plugins, "kagari-hybrid-ptc");
+  assert.ok(rlDisabledRow);
+  assert.equal(rlDisabledRow.config.enabled, false);
+
+  const kagariDefault = loadPreset();
+  const kagariRow = findPresetRow(kagariDefault.plugins, "kagari-hybrid-ptc");
+  assert.ok(kagariRow, "kagari must mount kagari-hybrid-ptc inside admission group");
+  assert.equal(kagariRow.config.enabled, false);
+
+  const kagariEnabled = loadPreset({ hybridPtc: { enabled: true, maxSubCalls: 32 } });
+  const kagariEnabledRow = findPresetRow(kagariEnabled.plugins, "kagari-hybrid-ptc");
+  assert.ok(kagariEnabledRow);
+  assert.equal(kagariEnabledRow.config.enabled, true);
+  assert.equal(kagariEnabledRow.config.maxSubCalls, 32);
 });

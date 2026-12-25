@@ -68,6 +68,7 @@ export interface KagariDeploymentConfig {
   readonly observationPack?: Record<string, unknown>;
   readonly evidenceReducer?: Record<string, unknown>;
   readonly economicCompact?: Record<string, unknown>;
+  readonly hybridPtc?: Record<string, unknown>;
   /** Optional generic per-row shallow config overrides keyed by preset row `id`. */
   readonly plugins?: Record<string, Record<string, unknown>>;
 }
@@ -89,6 +90,7 @@ const SHALLOW_ROW_OVERRIDES: Readonly<Record<string, keyof KagariDeploymentConfi
   "kagari-observation-pack": "observationPack",
   "kagari-evidence-reducer": "evidenceReducer",
   "kagari-economic-compact": "economicCompact",
+  "kagari-hybrid-ptc": "hybridPtc",
 };
 
 const SPAWN_SCALAR_KEYS = [
