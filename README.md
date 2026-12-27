@@ -9,6 +9,7 @@
 - **多代理调度预设（`dsh-kagari`）**：在单个主会话中以 `subagent` / `wait_agent` / `send_message` / `list_agents` / `interrupt_agent` 编排并发子会话，内置 9 个工程角色（`researcher` / `scout` / `tdd-tester` / `implementer` / `reviewer` / `consult` / `code-quality-reviewer` / `roundtable` / `coordinator`）、工具门控、三阶段停滞看门狗、长耗时 job 托管以及 `TurnNavigator` 发送/回复时间显示。
 - **跨 Harness 调度（`dsh-agentport`）**：将 Codex、OMP 等外部 Agent 运行时桥接为原生 `ctx.subagents` provider，让主会话按模型与任务复杂度混合调度原生与外部子代理。
 - **独立进程执行面（`dsh-shellout`）**：包含 Rust 实现的 `dsh-shellout-runner` / `dsh-runner-sup`，把长耗时或远端主机命令托管到宿主进程之外，支持断线重连与实时流式读取。
+- **Harness 设计宪章**：[`docs/HARNESS_DESIGN.md`](docs/HARNESS_DESIGN.md)（五条准入铁律、明确非目标与逐模块裁决）
 - **会话与 Web 增强**：窗口化冷历史与索引加速（`dsh-session-optimize`）、会话回顾视图（`dsh-session-recall`）、分层记忆（`dsh-kagari-memory`）、多渠道搜索（`dsh-web-search`）、通知收件箱（`dsh-hub`）、PWA Web Push（`dsh-pwa-push`）与界面整理插件。
 
 ## 环境要求

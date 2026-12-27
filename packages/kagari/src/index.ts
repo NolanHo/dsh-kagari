@@ -18,32 +18,44 @@ export const inject = ["agentPresets"] as const;
  * `spawn.modelHarnessDefaults`, and `!!js` expressions) untouched.
  */
 export const Config = Schema.object({
-  spawn: Schema.object({
-    delegation: Schema.object({
-      waitByDefault: Schema.boolean().default(true).volatile(),
-    }),
-    maxDepth: Schema.number().min(1).max(6).step(1).default(3).volatile(),
-    allowNative: Schema.boolean().default(true).volatile(),
-    defaultProvider: Schema.string().volatile(),
-    defaultModel: Schema.string().volatile(),
-    defaultReasoningEffort: Schema.string().volatile(),
-  }),
-  turnGuard: Schema.object({
+  exitGuard: Schema.object({
     enabled: Schema.boolean().default(true).volatile(),
-    verifyEdits: Schema.boolean().default(true).volatile(),
-    graceMs: Schema.number().min(0).max(120_000).step(1_000).default(10_000).volatile(),
+    guardJobs: Schema.boolean().default(false).volatile(),
+    maxWaitMs: Schema.number().min(0).max(7_200_000).step(60_000).default(1_800_000).volatile(),
   }),
-  thrashGuard: Schema.object({
-    escalationRole: Schema.string().default("consult").volatile(),
-    escalationModel: Schema.string().volatile(),
+  dirtyEditGuard: Schema.object({
+    enabled: Schema.boolean().default(true).volatile(),
+    maxNudges: Schema.number().min(0).max(5).step(1).default(2).volatile(),
+  }),
+  blindVerifier: Schema.object({
+    enabled: Schema.boolean().default(true).volatile(),
+    triggerMode: Schema.union(["goal-exit", "code-changes", "goal-exit-or-code-changes", "always"])
+      .default("goal-exit-or-code-changes")
+      .volatile(),
+    auditGoalPause: Schema.boolean().default(false).volatile(),
+    auditTextOnlyTurns: Schema.boolean().default(false).volatile(),
+    maxSteps: Schema.number().min(1).max(20).step(1).default(10).volatile(),
+    maxReviews: Schema.number().min(0).max(5).step(1).default(2).volatile(),
+    provider: Schema.string().default("").volatile(),
+    model: Schema.string().default("").volatile(),
+  }),
+  handoff: Schema.object({
+    targetCeilingTokens: Schema.number()
+      .min(60_000)
+      .max(1_000_000)
+      .step(10_000)
+      .default(600_000)
+      .volatile(),
+    unboundedOutput: Schema.boolean().default(true).volatile(),
+  }),
+  observationPack: Schema.object({
+    enabled: Schema.boolean().default(true).volatile(),
+    thresholdBytes: Schema.number().min(4_096).max(262_144).step(1_024).default(24_576).volatile(),
+    fullSends: Schema.number().min(1).max(30).step(1).default(6).volatile(),
   }),
   webSearch: Schema.object({
     maxResults: Schema.number().min(1).max(25).step(1).default(10).volatile(),
     timeoutMs: Schema.number().min(5_000).max(180_000).step(1_000).default(60_000).volatile(),
-  }),
-  microCompact: Schema.object({
-    keepRecentSteps: Schema.number().min(1).max(30).step(1).default(6).volatile(),
-    idleMicroCompactMs: Schema.number().min(0).max(3_600_000).step(1_000).default(0).volatile(),
   }),
 });
 
@@ -91,39 +103,10 @@ export function unwrapVolatile(value: unknown): unknown {
   return value;
 }
 
-function stripBlankKeys(
-  section: Record<string, unknown>,
-  keys: readonly string[],
-): Record<string, unknown> {
-  const next: Record<string, unknown> = { ...section };
-  for (const key of keys) {
-    const raw = next[key];
-    if (typeof raw === "string") {
-      const trimmed = raw.trim();
-      if (trimmed === "") delete next[key];
-      else next[key] = trimmed;
-    }
-  }
-  return next;
-}
-
 function normalizeDeploymentConfig(raw: unknown): KagariDeploymentConfig {
   const unwrapped = unwrapVolatile(raw);
   if (!isPlainRecord(unwrapped)) return {};
-  const next: Record<string, unknown> = { ...unwrapped };
-  if (isPlainRecord(next.spawn)) {
-    next.spawn = stripBlankKeys(next.spawn, [
-      "defaultProvider",
-      "defaultModel",
-      "defaultReasoningEffort",
-    ]);
-  }
-  if (isPlainRecord(next.thrashGuard)) {
-    // Keep `escalationRole: ""` intact (empty string explicitly disables escalation);
-    // only drop blank optional `escalationModel` so inheritance stays untouched.
-    next.thrashGuard = stripBlankKeys(next.thrashGuard, ["escalationModel"]);
-  }
-  return next as KagariDeploymentConfig;
+  return unwrapped as KagariDeploymentConfig;
 }
 
 /**

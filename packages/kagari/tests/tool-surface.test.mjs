@@ -10,37 +10,37 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { captureToolSurface } from "../../../tools/tool-surface.mjs";
 
-/** Delegation-surface tools, in the host vocabulary. */
-const DELEGATION_TOOLS = [
-  "interrupt_agent",
-  "list_agents",
-  "send_message",
-  "subagent",
-  "wait_agent",
+/** Non-official tools registered by workspace plugins (delegation is owned by official DSH). */
+const EXPECTED_TOOL_OWNERS = [
+  ["obs_recall", "kagari-observation-pack"],
+  ["web_search", "kagari-web-search"],
+  ["code_structure", "kagari-code-structure"],
+  ["kanon_search", "dsh-kagari-memory"],
+  ["session_recall", "dsh-session-recall"],
+  ["shell", "dsh-shellout"],
 ];
 
-test("registers the delegation surface under the host vocabulary", async () => {
+test("registers expected workspace tools without duplicating official DSH delegation tools", async () => {
   const surface = await captureToolSurface();
   const names = surface.map((entry) => entry.name);
-  assert.deepEqual(
-    names.filter((name) => DELEGATION_TOOLS.includes(name)),
-    DELEGATION_TOOLS,
-  );
+  for (const official of [
+    "subagent",
+    "interrupt_agent",
+    "send_message",
+    "list_agents",
+    "wait_agent",
+  ]) {
+    assert.equal(names.includes(official), false, `${official} belongs to official DSH primitives`);
+  }
+  assert.ok(names.includes("obs_recall"), "kagari-observation-pack registers obs_recall");
 });
 
 test("one plugin owns each tool", async () => {
   const surface = await captureToolSurface();
   const owners = new Map(surface.map((entry) => [entry.name, entry.plugin]));
-  assert.equal(owners.get("subagent"), "kagari-spawn");
-  assert.equal(owners.get("interrupt_agent"), "kagari-spawn");
-  assert.equal(owners.get("send_message"), "kagari-control");
-  assert.equal(owners.get("list_agents"), "kagari-control");
-  assert.equal(owners.get("wait_agent"), "kagari-agent-wait");
-  assert.equal(owners.get("web_search"), "kagari-web-search");
-  assert.equal(owners.get("code_structure"), "kagari-code-structure");
-  assert.equal(owners.get("kanon_search"), "dsh-kagari-memory");
-  assert.equal(owners.get("session_recall"), "dsh-session-recall");
-  assert.equal(owners.get("shell"), "dsh-shellout");
+  for (const [toolName, owner] of EXPECTED_TOOL_OWNERS) {
+    assert.equal(owners.get(toolName), owner);
+  }
 });
 
 test("every tool describes itself", async () => {

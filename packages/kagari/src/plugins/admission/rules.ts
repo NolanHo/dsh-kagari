@@ -21,12 +21,14 @@ export interface AdmissionRuleConfig {
 export interface AdmissionPluginConfig {
   readonly rules?: readonly AdmissionRuleConfig[];
   readonly heldTtlMs?: number;
+  readonly blockDetachedProcess?: boolean;
   readonly closedBookMode?: boolean;
   readonly strictRlHygiene?: boolean;
 }
 
 export interface CommandEvaluateOptions {
   readonly remoteHost?: boolean;
+  readonly blockDetachedProcess?: boolean;
   readonly closedBookMode?: boolean;
   readonly strictRlHygiene?: boolean;
 }
@@ -158,6 +160,7 @@ export function createCommandEvaluator(
   const configuredRules =
     Array.isArray(config.rules) && config.rules.length > 0 ? config.rules : undefined;
   const customRules = configuredRules !== undefined;
+  const defaultBlockDetached = config.blockDetachedProcess === true;
   const defaultClosedBookMode = config.closedBookMode === true;
   const defaultStrictRlHygiene = config.strictRlHygiene === true;
   const rules = configuredRules ?? DEFAULT_RULES;
@@ -174,20 +177,22 @@ export function createCommandEvaluator(
     options: CommandEvaluateOptions = {},
   ): AdmissionVerdict | undefined {
     if (typeof command !== "string" || command === "") return undefined;
+    const blockDetached = options.blockDetachedProcess ?? defaultBlockDetached;
     if (customRules) {
       const remoteHost = options.remoteHost === true;
       const rule = compiled.find((candidate) => {
-        if (remoteHost && candidate.id === "detached-process") return false;
+        if ((remoteHost || !blockDetached) && candidate.id === "detached-process") return false;
         return matches(candidate, command);
       });
       return rule === undefined
         ? undefined
         : { policy: rule.policy, id: rule.id, reason: rule.reason };
     }
-    return judgeShellStatements(parseShellStatements(command), {
-      remoteHost: options.remoteHost === true,
+    const verdict = judgeShellStatements(parseShellStatements(command), {
+      remoteHost: options.remoteHost === true || !blockDetached,
       closedBookMode: options.closedBookMode ?? defaultClosedBookMode,
       strictRlHygiene: options.strictRlHygiene ?? defaultStrictRlHygiene,
     });
+    return verdict;
   };
 }

@@ -1,11 +1,8 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 
-/** Directory holding the static kagari preset assets (`*.yml`, `roles/`, `skills/`). */
+/** Directory holding the static kagari preset assets (`*.yml`, `skills/`). */
 export const PRESET_ROOT = new URL("../presets/kagari/", import.meta.url);
-
-/** Directory holding the lean headless `kagari-rl` preset assets. */
-export const RL_PRESET_ROOT = new URL("../presets/kagari-rl/", import.meta.url);
 
 /** Directory holding the compiled kagari preset plugins (`lib/plugins/` at runtime). */
 const RUNTIME_BASE = new URL("./", import.meta.url);
@@ -14,6 +11,8 @@ export interface PresetPluginRow {
   readonly id?: string;
   name?: string;
   readonly group?: boolean;
+  readonly disabled?: unknown;
+  readonly isolate?: Readonly<Record<string, unknown>>;
   config?: unknown;
   readonly [key: string]: unknown;
 }
@@ -31,84 +30,33 @@ export interface KagariDeploymentConfig {
     readonly prefix?: string;
     readonly appendPrefix?: string;
   };
-  readonly spawn?: {
-    readonly maxDepth?: number;
-    readonly defaultProvider?: string;
-    readonly defaultModel?: string;
-    readonly defaultReasoningEffort?: string;
-    readonly providerPreference?: readonly string[];
-    readonly allowNative?: boolean;
-    readonly rolesRoot?: string;
-    readonly externalAppendSystemPrompt?: string;
-    readonly externalPromptInjection?: string;
-    readonly delegation?: Record<string, unknown>;
-    readonly modelRoutes?: Record<string, unknown>;
-    readonly modelHarnessDefaults?: Record<string, unknown>;
-    readonly roles?: Record<string, Record<string, unknown> | null | false>;
-  };
-  readonly bash?: Record<string, unknown> & {
-    readonly interpreters?: Record<string, unknown>;
-  };
-  readonly jobs?: Record<string, unknown>;
-  readonly watchdog?: Record<string, unknown> & {
-    readonly job?: Record<string, unknown>;
-    readonly stalled?: Record<string, unknown>;
-  };
   readonly admission?: Record<string, unknown>;
-  readonly toolGate?: Record<string, unknown>;
-  readonly microCompact?: Record<string, unknown>;
-  readonly webSearch?: Record<string, unknown>;
-  readonly codeStructure?: Record<string, unknown>;
-  readonly skills?: Record<string, unknown>;
-  readonly shellAdopt?: Record<string, unknown>;
-  readonly plan?: Record<string, unknown>;
-  readonly thrashGuard?: Record<string, unknown>;
-  readonly turnGuard?: Record<string, unknown>;
-  readonly actionFusion?: Record<string, unknown>;
+  readonly exitGuard?: Record<string, unknown>;
+  readonly dirtyEditGuard?: Record<string, unknown>;
+  readonly blindVerifier?: Record<string, unknown>;
+  readonly handoff?: Record<string, unknown>;
   readonly observationPack?: Record<string, unknown>;
-  readonly evidenceReducer?: Record<string, unknown>;
-  readonly economicCompact?: Record<string, unknown>;
-  readonly hybridPtc?: Record<string, unknown>;
+  readonly webSearch?: Record<string, unknown>;
+  readonly skills?: Record<string, unknown>;
   /** Optional generic per-row shallow config overrides keyed by preset row `id`. */
   readonly plugins?: Record<string, Record<string, unknown>>;
 }
 
 /** Direct shallow-merge deployment override keys mapped to their preset plugin row `id`. */
 const SHALLOW_ROW_OVERRIDES: Readonly<Record<string, keyof KagariDeploymentConfig>> = {
-  "kagari-jobs": "jobs",
   "kagari-admission": "admission",
-  "kagari-tool-gate": "toolGate",
-  "tool-result-pruner": "microCompact",
-  "kagari-web-search": "webSearch",
-  "kagari-code-structure": "codeStructure",
-  "kagari-skills": "skills",
-  "kagari-shell-adopt": "shellAdopt",
-  "kagari-plan": "plan",
-  "kagari-thrash-guard": "thrashGuard",
-  "kagari-turn-guard": "turnGuard",
-  "kagari-action-fusion": "actionFusion",
+  "kagari-exit-guard": "exitGuard",
+  "kagari-dirty-edit-guard": "dirtyEditGuard",
+  "kagari-blind-verifier": "blindVerifier",
+  "kagari-handoff": "handoff",
   "kagari-observation-pack": "observationPack",
-  "kagari-evidence-reducer": "evidenceReducer",
-  "kagari-economic-compact": "economicCompact",
-  "kagari-hybrid-ptc": "hybridPtc",
+  "kagari-web-search": "webSearch",
+  "kagari-skills": "skills",
 };
-
-const SPAWN_SCALAR_KEYS = [
-  "maxDepth",
-  "defaultProvider",
-  "defaultModel",
-  "defaultReasoningEffort",
-  "providerPreference",
-  "allowNative",
-  "rolesRoot",
-  "externalAppendSystemPrompt",
-  "externalPromptInjection",
-] as const;
 
 /**
  * Evaluate the patch layer's `!!js` scalar form for this repo's trusted preset
- * source. The expressions in `agent.cordis.yml` only inspect `process`; richer
- * loader-scoped expressions (`ctx`, ...) are not available here.
+ * source. The expressions in `agent.cordis.yml` only inspect `process`.
  */
 const jsTag = {
   tag: "tag:yaml.org,2002:js",
@@ -133,30 +81,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** Parse one YAML file from a preset directory. */
 function readYaml(fileName: string, root: URL = PRESET_ROOT): unknown {
   return parse(readFileSync(new URL(fileName, root), "utf8"), {
     customTags: [jsTag],
   });
 }
 
-/**
- * Workspace-extracted preset plugins declared as bare specifiers in
- * `agent.cordis.yml` that must be resolved to absolute `file://` URLs via
- * `import.meta.resolve` so live DSH profiles (resolving from `<profile>/`)
- * always load the exact built `lib/` entrypoints.
- */
-const WORKSPACE_PRESET_PLUGINS: ReadonlySet<string> = new Set([
-  "dsh-code-structure",
-  "dsh-web-search/tool",
-  "dsh-session-micro-compact",
-]);
+const WORKSPACE_PRESET_PLUGINS: ReadonlySet<string> = new Set(["dsh-web-search/tool"]);
 
-/**
- * Resolve preset-local plugin file names (`./plugins/...`) and extracted
- * workspace preset plugins to portable `file://` URLs pointing at their
- * compiled `lib/` entrypoints.
- */
 function resolveLocalNames(rows: readonly PresetPluginRow[]): PresetPluginRow[] {
   return rows.map((row) => {
     const next: PresetPluginRow = { ...row };
@@ -168,8 +100,6 @@ function resolveLocalNames(rows: readonly PresetPluginRow[]): PresetPluginRow[] 
         next.name = import.meta.resolve(row.name);
       }
     }
-    // Group rows carry their children in `config`; the preset registry mounts
-    // the same shape it reads from a declarative `dsh-agent-preset` row.
     if (Array.isArray(row.config)) {
       next.config = resolveLocalNames(row.config as readonly PresetPluginRow[]);
     }
@@ -177,11 +107,7 @@ function resolveLocalNames(rows: readonly PresetPluginRow[]): PresetPluginRow[] 
   });
 }
 
-/**
- * Merge variant rows into a preset's plugin list.
- *
- * A row whose `id` already exists replaces it; anything else is appended.
- */
+/** Merge variant rows into a preset's plugin list by row `id`. */
 export function mergeRows(
   rows: readonly PresetPluginRow[],
   overrides: readonly PresetPluginRow[],
@@ -196,10 +122,7 @@ export function mergeRows(
   return merged;
 }
 
-/**
- * Apply optional host-level deployment overrides onto the portable preset rows,
- * recursing into nested `cordis:group` plugin arrays.
- */
+/** Apply optional host-level deployment overrides onto portable preset rows. */
 export function applyDeploymentConfig(
   rows: readonly PresetPluginRow[],
   config: KagariDeploymentConfig = {},
@@ -208,7 +131,6 @@ export function applyDeploymentConfig(
   const genericPlugins = isRecord(config.plugins) ? config.plugins : undefined;
 
   const applyRow = (row: PresetPluginRow): PresetPluginRow => {
-    // Recurse into `cordis:group` child arrays (`planning`, `admission`, `tool-gate`, `compaction`, ...).
     if (Array.isArray(row.config)) {
       return {
         ...row,
@@ -228,90 +150,6 @@ export function applyDeploymentConfig(
             ? `${basePrefix}\n${config.persona.appendPrefix.trim()}`
             : basePrefix;
       nextRow = { ...nextRow, config: { ...rowCfg, prefix } };
-    } else if (nextRow.id === "kagari-spawn" && isRecord(config.spawn)) {
-      const base = isRecord(nextRow.config) ? nextRow.config : {};
-      const next: Record<string, unknown> = { ...base };
-      const spawnCfg = config.spawn;
-      for (const key of SPAWN_SCALAR_KEYS) {
-        if (spawnCfg[key] !== undefined) next[key] = spawnCfg[key];
-      }
-      if (isRecord(spawnCfg.delegation)) {
-        next.delegation = {
-          ...(isRecord(base.delegation) ? base.delegation : {}),
-          ...definedEntries(spawnCfg.delegation),
-        };
-      }
-      if (isRecord(spawnCfg.modelRoutes)) {
-        next.modelRoutes = {
-          ...(isRecord(base.modelRoutes) ? base.modelRoutes : {}),
-          ...spawnCfg.modelRoutes,
-        };
-      }
-      if (isRecord(spawnCfg.modelHarnessDefaults)) {
-        next.modelHarnessDefaults = {
-          ...(isRecord(base.modelHarnessDefaults) ? base.modelHarnessDefaults : {}),
-          ...spawnCfg.modelHarnessDefaults,
-        };
-      }
-      if (isRecord(spawnCfg.roles)) {
-        const mergedRoles: Record<string, unknown> = {
-          ...(isRecord(base.roles) ? base.roles : {}),
-        };
-        for (const [roleId, roleOverride] of Object.entries(spawnCfg.roles)) {
-          if (roleOverride === null || roleOverride === false) {
-            delete mergedRoles[roleId];
-          } else if (isRecord(roleOverride)) {
-            const existing = mergedRoles[roleId];
-            mergedRoles[roleId] = isRecord(existing)
-              ? { ...existing, ...roleOverride }
-              : { ...roleOverride };
-          }
-        }
-        next.roles = mergedRoles;
-      }
-      nextRow = { ...nextRow, config: next };
-    } else if (nextRow.id === "kagari-bash" && isRecord(config.bash)) {
-      const rowCfg = isRecord(nextRow.config) ? nextRow.config : {};
-      nextRow = {
-        ...nextRow,
-        config: {
-          ...rowCfg,
-          ...config.bash,
-          ...(isRecord(config.bash.interpreters)
-            ? {
-                interpreters: {
-                  ...(isRecord(rowCfg.interpreters) ? rowCfg.interpreters : {}),
-                  ...config.bash.interpreters,
-                },
-              }
-            : {}),
-        },
-      };
-    } else if (nextRow.id === "kagari-watchdog" && isRecord(config.watchdog)) {
-      const rowCfg = isRecord(nextRow.config) ? nextRow.config : {};
-      nextRow = {
-        ...nextRow,
-        config: {
-          ...rowCfg,
-          ...config.watchdog,
-          ...(isRecord(config.watchdog.job)
-            ? {
-                job: {
-                  ...(isRecord(rowCfg.job) ? rowCfg.job : {}),
-                  ...config.watchdog.job,
-                },
-              }
-            : {}),
-          ...(isRecord(config.watchdog.stalled)
-            ? {
-                stalled: {
-                  ...(isRecord(rowCfg.stalled) ? rowCfg.stalled : {}),
-                  ...config.watchdog.stalled,
-                },
-              }
-            : {}),
-        },
-      };
     } else if (typeof nextRow.id === "string" && Object.hasOwn(SHALLOW_ROW_OVERRIDES, nextRow.id)) {
       const overrideKey = SHALLOW_ROW_OVERRIDES[nextRow.id];
       const overrideVal = overrideKey === undefined ? undefined : config[overrideKey];
@@ -334,9 +172,7 @@ export function applyDeploymentConfig(
   return rows.map(applyRow);
 }
 
-/**
- * Load the kagari preset definition from its YAML sources.
- */
+/** Load the kagari preset definition from its YAML sources. */
 export function loadPreset(config: KagariDeploymentConfig = {}): PresetDefinition {
   const rawMeta = readYaml("preset.yml");
   const meta = isRecord(rawMeta) ? rawMeta : undefined;
@@ -351,36 +187,7 @@ export function loadPreset(config: KagariDeploymentConfig = {}): PresetDefinitio
   };
 }
 
-/**
- * Load the lean headless `kagari-rl` preset definition from its YAML sources.
- */
-export function loadRlPreset(config: KagariDeploymentConfig = {}): PresetDefinition {
-  const rawMeta = readYaml("preset.yml", RL_PRESET_ROOT);
-  const meta = isRecord(rawMeta) ? rawMeta : undefined;
-  const plugins = readYaml("agent.cordis.yml", RL_PRESET_ROOT);
-  if (!Array.isArray(plugins)) {
-    throw new Error("kagari-rl: agent.cordis.yml must be a plugin list");
-  }
-  // Keep kagari-rl's lean engineering persona independent of interactive `persona.appendPrefix`.
-  const rlConfig: KagariDeploymentConfig = {
-    ...config,
-    persona: undefined,
-  };
-  return {
-    id: typeof meta?.id === "string" ? meta.id : "kagari-rl",
-    name: typeof meta?.name === "string" ? meta.name : "Kagari RL",
-    description:
-      typeof meta?.description === "string"
-        ? meta.description
-        : "Lean headless RL preset with SoL-Pi efficiency plugins, strict hygiene, and deterministic execution",
-    order: typeof meta?.order === "number" && Number.isSafeInteger(meta.order) ? meta.order : 25,
-    plugins: applyDeploymentConfig(resolveLocalNames(plugins as PresetPluginRow[]), rlConfig),
-  };
-}
-
-/**
- * Load the kagari preset, its PTC experiment variant, and the lean `kagari-rl` headless preset.
- */
+/** Load the kagari preset and its PTC variant. */
 export function loadPresets(config: KagariDeploymentConfig = {}): PresetDefinition[] {
   const rawBasePlugins = readYaml("agent.cordis.yml");
   if (!Array.isArray(rawBasePlugins)) {
@@ -391,7 +198,6 @@ export function loadPresets(config: KagariDeploymentConfig = {}): PresetDefiniti
   if (!Array.isArray(overrides)) throw new Error("kagari: ptc.yml must be a plugin list");
   const rawVariant = readYaml("ptc-preset.yml");
   const variantMeta = isRecord(rawVariant) ? rawVariant : undefined;
-  const rl = loadRlPreset(config);
   return [
     base,
     {
@@ -405,7 +211,6 @@ export function loadPresets(config: KagariDeploymentConfig = {}): PresetDefiniti
         typeof variantMeta?.order === "number" && Number.isSafeInteger(variantMeta.order)
           ? variantMeta.order
           : 13,
-      // Apply deployment overrides AFTER merging variant rows so variant replacements never drop host config.
       plugins: applyDeploymentConfig(
         resolveLocalNames(
           mergeRows(rawBasePlugins as PresetPluginRow[], overrides as PresetPluginRow[]),
@@ -413,6 +218,5 @@ export function loadPresets(config: KagariDeploymentConfig = {}): PresetDefiniti
         config,
       ),
     },
-    rl,
   ];
 }

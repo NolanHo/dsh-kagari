@@ -36,51 +36,61 @@ const ASK_USER_DEFAULTS = {
 } as const;
 
 export interface KagariSettings {
-  readonly spawn?: {
-    readonly delegation?: {
-      readonly waitByDefault?: boolean;
-    };
-    readonly maxDepth?: number;
-    readonly allowNative?: boolean;
-    readonly defaultProvider?: string;
-    readonly defaultModel?: string;
-    readonly defaultReasoningEffort?: string;
-  };
-  readonly turnGuard?: {
+  readonly exitGuard?: {
     readonly enabled?: boolean;
-    readonly verifyEdits?: boolean;
-    readonly graceMs?: number;
+    readonly guardJobs?: boolean;
+    readonly maxWaitMs?: number;
   };
-  readonly thrashGuard?: {
-    readonly escalationRole?: string;
-    readonly escalationModel?: string;
+  readonly dirtyEditGuard?: {
+    readonly enabled?: boolean;
+    readonly maxNudges?: number;
+  };
+  readonly blindVerifier?: {
+    readonly enabled?: boolean;
+    readonly triggerMode?: string;
+    readonly auditGoalPause?: boolean;
+    readonly auditTextOnlyTurns?: boolean;
+    readonly maxSteps?: number;
+    readonly maxReviews?: number;
+    readonly provider?: string;
+    readonly model?: string;
+  };
+  readonly handoff?: {
+    readonly targetCeilingTokens?: number;
+    readonly unboundedOutput?: boolean;
+  };
+  readonly observationPack?: {
+    readonly enabled?: boolean;
+    readonly thresholdBytes?: number;
+    readonly fullSends?: number;
   };
   readonly webSearch?: {
     readonly maxResults?: number;
     readonly timeoutMs?: number;
   };
-  readonly microCompact?: {
-    readonly keepRecentSteps?: number;
-    readonly idleMicroCompactMs?: number;
-  };
 }
 
 export type KagariFieldKey =
-  | "waitByDefault"
-  | "maxDepth"
-  | "allowNative"
-  | "defaultProvider"
-  | "defaultModel"
-  | "defaultReasoningEffort"
-  | "turnGuardEnabled"
-  | "turnGuardVerifyEdits"
-  | "turnGuardGraceMs"
-  | "thrashEscalationRole"
-  | "thrashEscalationModel"
+  | "exitGuardEnabled"
+  | "exitGuardGuardJobs"
+  | "exitGuardMaxWaitMs"
+  | "dirtyEditGuardEnabled"
+  | "dirtyEditGuardMaxNudges"
+  | "blindVerifierEnabled"
+  | "blindVerifierTriggerMode"
+  | "blindVerifierAuditGoalPause"
+  | "blindVerifierAuditTextOnlyTurns"
+  | "blindVerifierMaxSteps"
+  | "blindVerifierMaxReviews"
+  | "blindVerifierProvider"
+  | "blindVerifierModel"
+  | "handoffTargetCeilingTokens"
+  | "handoffUnboundedOutput"
+  | "observationPackEnabled"
+  | "observationPackThresholdBytes"
+  | "observationPackFullSends"
   | "webSearchMaxResults"
-  | "webSearchTimeoutMs"
-  | "microCompactKeepRecentSteps"
-  | "microCompactIdleMs";
+  | "webSearchTimeoutMs";
 
 interface BooleanFieldSpec {
   readonly key: KagariFieldKey;
@@ -112,81 +122,136 @@ export type KagariFieldSpec = BooleanFieldSpec | NumberFieldSpec | StringFieldSp
 
 export const KAGARI_FIELDS: readonly KagariFieldSpec[] = [
   {
-    key: "waitByDefault",
+    key: "exitGuardEnabled",
     kind: "boolean",
-    path: ["spawn", "delegation", "waitByDefault"],
+    path: ["exitGuard", "enabled"],
     defaultValue: true,
   },
   {
-    key: "maxDepth",
+    key: "exitGuardGuardJobs",
+    kind: "boolean",
+    path: ["exitGuard", "guardJobs"],
+    defaultValue: false,
+  },
+  {
+    key: "exitGuardMaxWaitMs",
     kind: "number",
-    path: ["spawn", "maxDepth"],
-    defaultValue: 3,
-    min: 1,
-    max: 6,
+    path: ["exitGuard", "maxWaitMs"],
+    defaultValue: 1_800_000,
+    min: 0,
+    max: 7_200_000,
+    step: 60_000,
+  },
+  {
+    key: "dirtyEditGuardEnabled",
+    kind: "boolean",
+    path: ["dirtyEditGuard", "enabled"],
+    defaultValue: true,
+  },
+  {
+    key: "dirtyEditGuardMaxNudges",
+    kind: "number",
+    path: ["dirtyEditGuard", "maxNudges"],
+    defaultValue: 2,
+    min: 0,
+    max: 5,
     step: 1,
   },
   {
-    key: "allowNative",
+    key: "blindVerifierEnabled",
     kind: "boolean",
-    path: ["spawn", "allowNative"],
+    path: ["blindVerifier", "enabled"],
     defaultValue: true,
   },
   {
-    key: "defaultProvider",
+    key: "blindVerifierTriggerMode",
     kind: "string",
-    path: ["spawn", "defaultProvider"],
-    defaultValue: "",
-    unsetWhenEmpty: true,
-  },
-  {
-    key: "defaultModel",
-    kind: "string",
-    path: ["spawn", "defaultModel"],
-    defaultValue: "",
-    unsetWhenEmpty: true,
-  },
-  {
-    key: "defaultReasoningEffort",
-    kind: "string",
-    path: ["spawn", "defaultReasoningEffort"],
-    defaultValue: "",
-    unsetWhenEmpty: true,
-  },
-  {
-    key: "turnGuardEnabled",
-    kind: "boolean",
-    path: ["turnGuard", "enabled"],
-    defaultValue: true,
-  },
-  {
-    key: "turnGuardVerifyEdits",
-    kind: "boolean",
-    path: ["turnGuard", "verifyEdits"],
-    defaultValue: true,
-  },
-  {
-    key: "turnGuardGraceMs",
-    kind: "number",
-    path: ["turnGuard", "graceMs"],
-    defaultValue: 10_000,
-    min: 0,
-    max: 120_000,
-    step: 1_000,
-  },
-  {
-    key: "thrashEscalationRole",
-    kind: "string",
-    path: ["thrashGuard", "escalationRole"],
-    defaultValue: "consult",
+    path: ["blindVerifier", "triggerMode"],
+    defaultValue: "goal-exit-or-code-changes",
     unsetWhenEmpty: false,
   },
   {
-    key: "thrashEscalationModel",
+    key: "blindVerifierAuditGoalPause",
+    kind: "boolean",
+    path: ["blindVerifier", "auditGoalPause"],
+    defaultValue: false,
+  },
+  {
+    key: "blindVerifierAuditTextOnlyTurns",
+    kind: "boolean",
+    path: ["blindVerifier", "auditTextOnlyTurns"],
+    defaultValue: false,
+  },
+  {
+    key: "blindVerifierMaxSteps",
+    kind: "number",
+    path: ["blindVerifier", "maxSteps"],
+    defaultValue: 10,
+    min: 1,
+    max: 20,
+    step: 1,
+  },
+  {
+    key: "blindVerifierMaxReviews",
+    kind: "number",
+    path: ["blindVerifier", "maxReviews"],
+    defaultValue: 2,
+    min: 0,
+    max: 5,
+    step: 1,
+  },
+  {
+    key: "blindVerifierProvider",
     kind: "string",
-    path: ["thrashGuard", "escalationModel"],
+    path: ["blindVerifier", "provider"],
     defaultValue: "",
     unsetWhenEmpty: true,
+  },
+  {
+    key: "blindVerifierModel",
+    kind: "string",
+    path: ["blindVerifier", "model"],
+    defaultValue: "",
+    unsetWhenEmpty: true,
+  },
+  {
+    key: "handoffTargetCeilingTokens",
+    kind: "number",
+    path: ["handoff", "targetCeilingTokens"],
+    defaultValue: 600_000,
+    min: 60_000,
+    max: 1_000_000,
+    step: 10_000,
+  },
+  {
+    key: "handoffUnboundedOutput",
+    kind: "boolean",
+    path: ["handoff", "unboundedOutput"],
+    defaultValue: true,
+  },
+  {
+    key: "observationPackEnabled",
+    kind: "boolean",
+    path: ["observationPack", "enabled"],
+    defaultValue: true,
+  },
+  {
+    key: "observationPackThresholdBytes",
+    kind: "number",
+    path: ["observationPack", "thresholdBytes"],
+    defaultValue: 24_576,
+    min: 4_096,
+    max: 262_144,
+    step: 1_024,
+  },
+  {
+    key: "observationPackFullSends",
+    kind: "number",
+    path: ["observationPack", "fullSends"],
+    defaultValue: 6,
+    min: 1,
+    max: 30,
+    step: 1,
   },
   {
     key: "webSearchMaxResults",
@@ -204,24 +269,6 @@ export const KAGARI_FIELDS: readonly KagariFieldSpec[] = [
     defaultValue: 60_000,
     min: 5_000,
     max: 180_000,
-    step: 1_000,
-  },
-  {
-    key: "microCompactKeepRecentSteps",
-    kind: "number",
-    path: ["microCompact", "keepRecentSteps"],
-    defaultValue: 6,
-    min: 1,
-    max: 30,
-    step: 1,
-  },
-  {
-    key: "microCompactIdleMs",
-    kind: "number",
-    path: ["microCompact", "idleMicroCompactMs"],
-    defaultValue: 0,
-    min: 0,
-    max: 3_600_000,
     step: 1_000,
   },
 ];
@@ -1015,9 +1062,9 @@ export class KagariSettingsController {
       if (dirty) anyDirty = true;
     }
 
-    const effectiveProvider = fields.defaultProvider.text.trim();
-    const effectiveModel = fields.defaultModel.text.trim();
-    const providerModelError = (effectiveProvider === "") !== (effectiveModel === "");
+    const bvProvider = fields.blindVerifierProvider.text.trim();
+    const bvModel = fields.blindVerifierModel.text.trim();
+    const providerModelError = (bvProvider === "") !== (bvModel === "");
     if (providerModelError) anyInvalid = true;
 
     const kagariDirty = anyDirty;

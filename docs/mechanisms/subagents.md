@@ -59,7 +59,7 @@ child Session log、inbox 语义、assistant/tool 事件、三阶段进度接口
 工具清单与一句话职责在 [包的 README](../../packages/kagari/README.md)；本节讲背后的机制。
 
 - `subagent` 立即返回。Settlement notice 推给 parent，带着 child 的收尾原文；要阻塞到某个 child 结束，parent 调用 `wait_agent`（合法窗口 `10000..600000ms`，默认 `300000ms`），只回状态不回原文。
-- 运行中的子代理统一由 `packages/kagari/src/plugins/lib/child-progress.ts` 跟踪三阶段（`llm-wait` / `llm-stream` / `tool:<name>`），并为每对 `(parentId, childId)` 维护检查水位：父会话调 `list_agents({ agent })` 时直接看到相比上次检查新增了多少文本、思考、工具调用及最新输出尾片，同时重置 10 分钟提醒时钟。
+- 运行中的子代理状态监控由官方 `@deepseek-ai/dsh-tool-subagent-control`（`list_agents` / `wait_agent` / `interrupt_agent`）提供，配合 `packages/kagari/src/plugins/exit-guard/index.ts` 防止子代理未收敛时提前退出回合。
 - `kagari-turn-guard` 会在注入的提醒中附带每个在途子代理的实时阶段与阶段耗时，便于父会话区分「深度思考中」与「工具长跑中」。
 
 ## Team 任务绑定

@@ -10,9 +10,10 @@ export function isMnemonAgentId(id: unknown): id is string {
 }
 
 /** Whether `agent` is managed by `dsh-mnemon` (or is a child of a Mnemon review owner). */
-export function isMnemonManagedAgent(agent: Partial<AgentLike> | null | undefined): boolean {
+export function isMnemonManagedAgent(agent: unknown): boolean {
   if (agent === undefined || agent === null || typeof agent !== "object") return false;
-  const id = typeof agent.id === "string" ? agent.id : agent.session?.header?.id;
+  const candidate = agent as Partial<AgentLike>;
+  const id = typeof candidate.id === "string" ? candidate.id : candidate.session?.header?.id;
   if (isMnemonAgentId(id)) return true;
-  return isMnemonAgentId(agent.session?.header?.parentSession);
+  return isMnemonAgentId(candidate.session?.header?.parentSession);
 }

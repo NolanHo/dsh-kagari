@@ -1,47 +1,29 @@
 /**
- * `kagari-constitution` — unified preset-scoped prompt section carrying the
- * portable work constitution, hierarchy awareness, operating discipline,
- * Team coordination, model economics, expression rules, and workflow routing.
+ * `kagari-constitution` — single-layer preset prompt section carrying portable
+ * work principles, evidence discipline, 24/7 autonomy rules, hard safety gates,
+ * and workflow skill routing.
  *
- * 中文说明（不进入 prompt）：本文件合并了原 `kagari:constitution` 与
- * `kagari:discipline`，成为 kagari 预设层唯一的常驻政策与调度纪律来源，彻底消除
- * 跨段重复与互相指路（架构约束与防腐败门禁见 `PROMPT_ARCHITECTURE.md`）。
- *
- * 按四类运行时拓扑动态渲染（`lib/tier.ts`）：
- * - `root`（L0）：完整视图（含面向主人协作、表达形态、部署隔离、团队领导）；
- * - `coordinator`（L1）：中层协调视图（含协作/委派/Team 看板与模型经济性，不含仅面向
- *   终端用户的表达与部署隔离规则）；
- * - `worker`（L2）：精简执行视图（核心不变量 + 向上汇报/并行提议 + 后台作业与工具面，
- *   不含派发与用户交互段落）；
- * - `sidecar:inspector`：只读监察型 Sidecar（如 `kagari-goal-review`），刻意复用 L0
- *   system prompt 前缀以吃满 KV-Cache；
- * - `sidecar:infra`：基础设施型 Sidecar（如 `dsh-mnemon`），仅剥离 `kagari:constitution`，
- *   完整保留 `deployment:persona-prefix` 与 `harness:identity`（`dsh-mnemon` 会用
- *   `deployment:persona-prefix` 覆盖注入自身后台审查指令、`requestId` 与结果 schema）。
+ * Restraint invariants (docs/HARNESS_DESIGN.md):
+ * - Single flat layer (no L0/L1/L2 tier state machine).
+ * - Never repeats official tool schemas, background-job mechanics, or PTC syntax.
+ * - Drops only `kagari:constitution` on infrastructure sidecars (`dsh-mnemon`),
+ *   leaving their own `deployment:persona-prefix` instructions intact.
+ * - Strips generic `harness:identity` on normal kagari sessions so `persona`
+ *   remains the single opener.
  * @module plugins/constitution
  */
 
 import type { KagariContext } from "../../types/dsh.ts";
-import { scopeKeyOf } from "../lib/cordis-identity.ts";
-import { getWaitByDefault } from "../lib/delegation.ts";
+import { isMnemonManagedAgent } from "../lib/mnemon.ts";
 import { SECTION_ORDER } from "../lib/sections.ts";
-import { normalizePromptTier, resolvePromptTier, type PromptTier } from "../lib/tier.ts";
-import { renderRlConstitutionText, renderTierText } from "./sections.ts";
+import { renderConstitutionText } from "./sections.ts";
 
 export const name = "kagari-constitution";
 
-export const inject = ["systemPrompt"];
-
-export interface ConstitutionPluginConfig {
-  /** Render the lean headless RL engineering constitution (`<= 4 KiB`) instead of the full interactive constitution. */
-  readonly rlMode?: boolean;
-}
+export const inject = ["systemPrompt"] as const;
 
 export interface ConstitutionTextOptions {
   readonly availableSkills?: ReadonlySet<string>;
-  readonly tier?: PromptTier | "L0" | "L1" | "L2";
-  readonly waitByDefault?: boolean;
-  readonly rlMode?: boolean;
 }
 
 interface PromptAssemblyContext {
@@ -75,23 +57,14 @@ interface WorkingDirectoryServiceLike {
 
 /**
  * Render the unified kagari constitution prompt text.
- * @param options - optional tier, available skill set, and wait posture overrides.
+ * @param options - optional available skill set for conditional workflow rows.
  * @returns the assembled section body.
  */
 export function constitutionText(options: ConstitutionTextOptions = {}): string {
-  const tier = normalizePromptTier(options?.tier);
-  if (options?.rlMode === true) {
-    return renderRlConstitutionText(tier);
-  }
-  const availableSkills = options?.availableSkills;
-  const waitByDefault =
-    typeof options?.waitByDefault === "boolean" ? options.waitByDefault : getWaitByDefault();
-  return renderTierText(tier, availableSkills, waitByDefault);
+  return renderConstitutionText(options.availableSkills);
 }
 
-/**
- * Read currently visible skill names for one assembly context, failing open.
- */
+/** Read currently visible skill names for one assembly context, failing open. */
 async function resolveAvailableSkills(
   ctx: KagariContext,
   context: PromptAssemblyContext | undefined,
@@ -126,28 +99,14 @@ async function resolveAvailableSkills(
   }
 }
 
-/**
- * Register the unified constitution section and preset-scoped assembly cleanup:
- * - strips generic `harness:identity` on kagari task/inspector sessions so kagari owns its opener;
- * - strips ONLY `kagari:constitution` on `sidecar:infra` (preserving `deployment:persona-prefix`,
- *   which `dsh-mnemon` shadows to pass its idle-review instructions, `requestId`, and result schema);
- * - keeps L0 prefix verbatim on `sidecar:inspector` for KV-Cache reuse.
- * @param ctx - plugin context.
- */
-export function apply(ctx: KagariContext, config: ConstitutionPluginConfig = {}): void {
-  const postureScope = scopeKeyOf(ctx);
-  const rlMode = config?.rlMode === true;
+export function apply(ctx: KagariContext): void {
   ctx.effect?.(
     () =>
       ctx.systemPrompt?.section({
         name: "kagari:constitution",
         order: SECTION_ORDER.constitution,
         text: (context: PromptAssemblyContext = {}) =>
-          constitutionText({
-            tier: resolvePromptTier(context),
-            waitByDefault: getWaitByDefault(postureScope),
-            rlMode,
-          }),
+          isMnemonManagedAgent(context.agent) ? "" : constitutionText(),
       }),
     "kagari-constitution.section()",
   );
@@ -166,9 +125,9 @@ export function apply(ctx: KagariContext, config: ConstitutionPluginConfig = {})
         const result = await next();
         if (!Array.isArray(result?.sections)) return result;
 
-        const tier = resolvePromptTier(context);
+        const isInfraSidecar = isMnemonManagedAgent(context?.agent);
         let availableSkills: ReadonlySet<string> | undefined;
-        if (!rlMode && tier !== "sidecar:infra") {
+        if (!isInfraSidecar) {
           const cacheKey = context?.scope ?? context?.agent;
           const objectKey =
             cacheKey !== undefined && cacheKey !== null && typeof cacheKey === "object"
@@ -183,19 +142,11 @@ export function apply(ctx: KagariContext, config: ConstitutionPluginConfig = {})
           }
         }
 
-        const nextText = constitutionText({
-          tier,
-          availableSkills,
-          waitByDefault: getWaitByDefault(postureScope),
-          rlMode,
-        });
+        const nextText = isInfraSidecar ? "" : constitutionText({ availableSkills });
         let changed = false;
         const sections: PromptSectionRecord[] = [];
         for (const section of result.sections) {
-          // Infrastructure Sidecars (e.g. dsh-mnemon) shadow `deployment:persona-prefix`
-          // with their own instructions, `requestId`, and `mnemon_subagent_result` schema.
-          // Drop ONLY `kagari:constitution` and leave all infra-owned sections intact.
-          if (tier === "sidecar:infra") {
+          if (isInfraSidecar) {
             if (section?.name === "kagari:constitution") {
               changed = true;
               continue;
@@ -203,7 +154,6 @@ export function apply(ctx: KagariContext, config: ConstitutionPluginConfig = {})
             sections.push(section);
             continue;
           }
-          // Strip DSH's generic one-line identity opener inside kagari task/inspector sessions.
           if (section?.name === "harness:identity") {
             changed = true;
             continue;

@@ -6,12 +6,19 @@
 # here makes it the nearest executor in this preset's scope and the native one
 # drops out of reach, which is how the host's own `ptc` preset does it.
 # The runtime it needs (`ptc-runtime`, `@deepseek-ai/dsh-ptc-runtime-node`) is
-# mounted by the host bundle, which this preset already relies on for
-# `workflow-ptc`.
+# mounted by the host bundle.
 #
 # This exists to compare "model calls tools directly" against "model writes one
 # program that calls tools" on the same tasks. It is an experiment scope, not a
 # recommended default.
+
+# Empirically (Waves 5-10, N=2,298 Pure-PTC trials), static constitutions hurt
+# Pure-PTC Non-D5 pass rate by -6.50% (p=0.0063); disable it on the PTC variant
+# while keeping all deterministic/structural guards (`kagari-dirty-edit-guard`,
+# `kagari-blind-verifier`, `kagari-handoff`, `kagari-observation-pack`) active.
+- id: kagari-constitution
+  name: ./plugins/constitution/index.js
+  disabled: true
 
 - id: tool-registry-ptc
   name: "@deepseek-ai/dsh-tool-registry-ptc"

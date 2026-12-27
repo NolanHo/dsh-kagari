@@ -5,7 +5,7 @@ description: "Git 提交、worktree 隔离、PR 审查与敏感信息暴露检�
 
 # Git Workflow
 
-Git 表面与 PR 协作闭环入口。审查门禁适用线与合并规则见宪法 `### Review gate`。
+Git 表面与 PR 协作闭环入口。审查门禁适用线与合并规则见宪法 `## Evidence and honesty` 与 `## Delegation`。
 
 ## 按需加载
 

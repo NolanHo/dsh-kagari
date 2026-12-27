@@ -15,38 +15,20 @@
  * missing one plugin is worse than a red gate.
  */
 
-import { apply as applySpawn } from "../packages/kagari/lib/plugins/spawn/index.js";
-import { apply as applyControl } from "../packages/kagari/lib/plugins/control/index.js";
-import { apply as applyAgentWait } from "../packages/kagari/lib/plugins/agent-wait/index.js";
-import { apply as applyBash } from "../packages/kagari/lib/plugins/bash/index.js";
-import { apply as applyJobs } from "../packages/kagari/lib/plugins/jobs/index.js";
 import { apply as applyAdmission } from "../packages/kagari/lib/plugins/admission/index.js";
-import { apply as applyInteractive } from "../packages/kagari/lib/plugins/interactive/index.js";
+import { apply as applyObservationPack } from "../packages/kagari/lib/plugins/observation-pack/index.js";
 import { apply as applyWebSearch } from "../packages/web/search/lib/tool.js";
-import { apply as applySkillIndex } from "../packages/kagari/lib/plugins/skill-index/index.js";
-import { apply as applyToolGate } from "../packages/kagari/lib/plugins/tool-gate/index.js";
 import { apply as applyCodeStructure } from "../packages/tools/code-structure/lib/index.js";
 import { apply as applyKanonMemory } from "../packages/memory/lib/index.js";
 import { apply as applySessionRecall } from "../packages/session/recall/lib/index.js";
 import { registerShellTool } from "../packages/shellout/host/lib/dsh/tool.js";
 
 /**
- * Every preset plugin that registers a model-facing tool, with the config it
- * needs to mount. This list is the surface's definition: a plugin added to
- * `presets/kagari/agent.cordis.yml` without an entry here would be invisible to
- * the gate, so `checkToolSurface` cross-checks it against the composition.
+ * Every non-official plugin in this workspace that registers a model-facing tool.
  */
 const PLUGINS = [
-  { plugin: "kagari-spawn", apply: applySpawn, config: { roles: {} } },
-  { plugin: "kagari-control", apply: applyControl, config: undefined },
-  { plugin: "kagari-agent-wait", apply: applyAgentWait, config: undefined },
-  { plugin: "kagari-bash", apply: applyBash, config: undefined },
-  { plugin: "kagari-jobs", apply: applyJobs, config: undefined },
-  { plugin: "kagari-admission", apply: applyAdmission, config: undefined },
-  { plugin: "kagari-interactive", apply: applyInteractive, config: undefined },
+  { plugin: "kagari-observation-pack", apply: applyObservationPack, config: undefined },
   { plugin: "kagari-web-search", apply: applyWebSearch, config: undefined },
-  { plugin: "kagari-skill-index", apply: applySkillIndex, config: undefined },
-  { plugin: "kagari-tool-gate", apply: applyToolGate, config: undefined },
   { plugin: "kagari-code-structure", apply: applyCodeStructure, config: undefined },
   { plugin: "dsh-kagari-memory", apply: applyKanonMemory, config: {} },
   { plugin: "dsh-session-recall", apply: applySessionRecall, config: undefined },
@@ -56,6 +38,9 @@ const PLUGINS = [
     config: undefined,
   },
 ];
+
+// Keep import referenced while admission remains a zero-tool pre-execute gate.
+void applyAdmission;
 
 /** Preset plugin ids that register a tool, exported for the composition check. */
 export const TOOL_PLUGINS = PLUGINS.map(({ plugin }) => plugin);
@@ -137,6 +122,9 @@ function makeContext(collect) {
     systemPrompt: {
       section: () => () => {},
       getSectionOrder: () => undefined,
+    },
+    tokenMeter: {
+      estimateMessage: () => 0,
     },
     kagariAdmission: { judge: () => undefined, rules: [] },
   };

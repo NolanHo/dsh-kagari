@@ -5,7 +5,7 @@ description: "交付链与多层级协作：载体选型、L0/L1/L2 编排、六
 
 # Delivery — 交付链与协作编排
 
-协作原则、载体门禁与双轴审查判据见宪法 `## Collaboration & delegation`，工具参数以工具描述为准。本技能只管落地执行与交付协议。
+协作原则、载体门禁与双轴审查判据见宪法 `## Delegation`，工具参数以工具描述为准。本技能只管落地执行与交付协议。
 
 ## 1. 载体选型与层级编排（L0 → L1 → L2）
 
@@ -38,7 +38,7 @@ description: "交付链与多层级协作：载体选型、L0/L1/L2 编排、六
 
 ## 4. 双轴审查与交付形态
 
-- **双轴审查**（判据见宪法 `### Review gate`）：同 turn 并派两个 fresh 会话——契约轴 `reviewer`（对需求/spec）与质量轴 `code-quality-reviewer`（对结构/测试/风险），有条件时跨模型/provider；四态 `APPROVED` / `APPROVED_WITH_NOTES` / `CHANGES_REQUIRED` / `BLOCKED`；修复后派 **fresh** 复审（软上限 3 轮）；降级须如实披露；PR 侧闭环按宪法工作流路由执行。
+- **双轴审查**（判据见宪法 `## Evidence and honesty` 与 `## Delegation`）：同 turn 并派两个 fresh 会话——契约轴 `reviewer`（对需求/spec）与质量轴 `code-quality-reviewer`（对结构/测试/风险），有条件时跨模型/provider；四态 `APPROVED` / `APPROVED_WITH_NOTES` / `CHANGES_REQUIRED` / `BLOCKED`；修复后派 **fresh** 复审（软上限 3 轮）；降级须如实披露；PR 侧闭环按宪法工作流路由执行。
 - **Spec 与恢复**：按 [spec.md](spec.md) 维护契约层与快照层，恢复前核对状态列与 git diff 一致，单交付物 blocked 时推进其余无依赖项。
 - **波次与单 spec**：多子 spec 从干净命名分支按波次建独立 worktree → 同批派 `implementer` 与 fresh `reviewer` → 仅合入通过且未越界节点，合后复验清 worktree，全部合入后做集成验证与全量 diff 审查；单 spec 在隔离 worktree 走基线 → 实现 → 自审 → fresh `reviewer` → 产出 commit。
 - **会诊**：疑难根因、二次失败、review 不收敛或重大权衡按 [consult.md](consult.md) 启动专家会诊或广度审议。

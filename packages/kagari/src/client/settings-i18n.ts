@@ -32,7 +32,9 @@ const zh = {
   providerModelPair: "默认 Provider 与默认 Model 必须同时填写或同时留空。",
   groupDelegation: "子代理委托",
   groupModelDefaults: "默认模型与推理",
-  groupGuards: "守护与升级",
+  groupGuards: "退出守卫与编辑校验",
+  groupBlindVerifier: "无偏盲审裁判",
+  groupHandoff: "上下文交接与无损归档",
   groupWebSearch: "网页搜索",
   groupMicroCompact: "上下文微压缩",
   groupAskUser: "24/7 提问交互",
@@ -59,20 +61,55 @@ const zh = {
   defaultReasoningEffortLabel: "默认推理强度",
   defaultReasoningEffortHint: "可选推理强度覆写（如 low / medium / high）；留空继承默认。",
   defaultReasoningEffortPlaceholder: "继承默认",
-  turnGuardEnabledLabel: "启用回合守卫",
-  turnGuardEnabledHint: "当仍有直属子代理或后台作业运行时阻止父会话过早结束回合。",
-  turnGuardVerifyEditsLabel: "代码改动后提醒验证",
-  turnGuardVerifyEditsHint: "本轮修改代码但尚未执行验证命令时提醒一次。",
-  turnGuardGraceMsLabel: "守卫宽限时间（ms）",
-  turnGuardGraceMsHint:
-    "提醒前等待子代理或作业收尾的短暂宽限窗口（0–120000，步进 1000，默认 10000）。",
-  thrashEscalationRoleLabel: "空转升级建议角色",
-  thrashEscalationRoleHint:
-    "连续失败空转时建议派发的角色名（默认 consult；留空字符串关闭升级提醒）。",
-  thrashEscalationRolePlaceholder: "consult（留空关闭）",
-  thrashEscalationModelLabel: "空转升级建议模型",
-  thrashEscalationModelHint: "可选的强模型提示；留空则不指定模型，由调度路由决定。",
-  thrashEscalationModelPlaceholder: "自动路由",
+  exitGuardEnabledLabel: "启用退出守卫",
+  exitGuardEnabledHint: "当仍有直属子代理运行时阻止过早结束回合（有 Goal 时让位给 better-goal）。",
+  exitGuardGuardJobsLabel: "同时守卫后台 Bash 作业",
+  exitGuardGuardJobsHint:
+    "默认关闭以避免阻断常驻本地服务；开启后会一并阻止存在运行中后台作业时结束回合。",
+  exitGuardMaxWaitMsLabel: "退出守卫最长等待（ms）",
+  exitGuardMaxWaitMsHint:
+    "单次阻塞最长等待毫秒数（0–7200000，步进 60000，默认 1800000；0 表示不限时）。",
+  dirtyEditGuardEnabledLabel: "启用零成本编辑后验证守卫",
+  dirtyEditGuardEnabledHint:
+    "检测到代码文件改动后尚未通过构建/测试验证时，在结束回合前提醒补充验证（零 LLM 调用）。",
+  dirtyEditGuardMaxNudgesLabel: "编辑守卫最大提醒次数",
+  dirtyEditGuardMaxNudgesHint: "单回合最多提醒次数（0–5，默认 2）。",
+  blindVerifierEnabledLabel: "启用无偏盲审裁判（v14）",
+  blindVerifierEnabledHint:
+    "零主对话历史独立审计交付物，支持分页翻阅历史（read_session_turns）与代码任务防确认偏差隔离。",
+  blindVerifierTriggerModeLabel: "盲审触发时机",
+  blindVerifierTriggerModeHint:
+    "决定何时启动盲审：默认在退出 Goal 或检测到工作区代码改动时触发，日常纯问答零额外开销。",
+  blindTriggerGoalExit: "仅退出 Goal",
+  blindTriggerCodeChanges: "代码改动时",
+  blindTriggerGoalOrCode: "Goal 退出或代码改动",
+  blindVerifierAuditGoalPauseLabel: "Goal 暂停（pause）时也审计",
+  blindVerifierAuditGoalPauseHint:
+    "默认仅审计 complete；开启后调用 goal pause 返回普通状态也会先做盲审。",
+  blindVerifierAuditTextOnlyTurnsLabel: "纯文本问答也触发盲审",
+  blindVerifierAuditTextOnlyTurnsHint: "默认关闭：无工作区文件改动的日常问答不触发盲审。",
+  blindVerifierMaxStepsLabel: "盲审最大只读工具轮次",
+  blindVerifierMaxStepsHint: "每次独立审计允许的最多只读工具步数（1–20，默认 10）。",
+  blindVerifierMaxReviewsLabel: "单回合最大打回次数",
+  blindVerifierMaxReviewsHint: "盲审返回 REJECT 时最多重新打开目标/引导修复的次数（0–5，默认 2）。",
+  blindVerifierProviderLabel: "盲审独立 Provider",
+  blindVerifierProviderHint: "留空则复用当前会话模型；需与盲审独立 Model 成对配置。",
+  blindVerifierModelLabel: "盲审独立 Model",
+  blindVerifierModelHint: "留空则复用当前会话模型；需与盲审独立 Provider 成对配置。",
+  handoffTargetCeilingTokensLabel: "结构化交接上限（tokens）",
+  handoffTargetCeilingTokensHint:
+    "大窗口模型的目标交接阈值（60000–1000000，默认 600000；更小窗口自动按 0.80 比例触发）。",
+  handoffUnboundedOutputLabel: "交接输出不设 token 截断上限",
+  handoffUnboundedOutputHint: "默认开启：不强制注入人工 maxTokens，防止推理模型交接截断回退。",
+  observationPackEnabledLabel: "启用无损延迟归档（ObservationPack）",
+  observationPackEnabledHint:
+    "保留最近 N 步完整输出以保护 KV-Cache，超阈旧输出内容寻址落盘并通过 obs_recall 无损按需召回。",
+  observationPackThresholdBytesLabel: "归档字节阈值（bytes）",
+  observationPackThresholdBytesHint:
+    "工具输出超过该字节数后触发无损归档（4096–262144，步进 1024，默认 24576）。",
+  observationPackFullSendsLabel: "延迟折叠步数（fullSends）",
+  observationPackFullSendsHint:
+    "大输出保持全文内联的步数（1–30，默认 6），平衡 KV-Cache 命中与上下文占用。",
   webSearchMaxResultsLabel: "单次搜索最大结果数",
   webSearchMaxResultsHint: "web_search 合并后保留的最大来源条数（1–25，默认 10）。",
   webSearchTimeoutMsLabel: "搜索超时时间（ms）",
@@ -112,7 +149,9 @@ const en = {
   providerModelPair: "Default provider and default model must both be set or both left empty.",
   groupDelegation: "Delegation",
   groupModelDefaults: "Model defaults",
-  groupGuards: "Guards",
+  groupGuards: "Guards & verification",
+  groupBlindVerifier: "Bias-free blind verifier",
+  groupHandoff: "Structured handoff & archive",
   groupWebSearch: "Web search",
   groupMicroCompact: "Context compaction",
   groupAskUser: "24/7 questions",
@@ -145,23 +184,61 @@ const en = {
   defaultReasoningEffortHint:
     "Optional reasoning effort override (e.g. low / medium / high); empty inherits default.",
   defaultReasoningEffortPlaceholder: "Inherit default",
-  turnGuardEnabledLabel: "Enable turn guard",
-  turnGuardEnabledHint:
-    "Prevent premature turn closure while direct children or background jobs are still running.",
-  turnGuardVerifyEditsLabel: "Remind to verify code edits",
-  turnGuardVerifyEditsHint:
-    "Nudge once when a turn modifies code without running a verification command.",
-  turnGuardGraceMsLabel: "Turn guard grace period (ms)",
-  turnGuardGraceMsHint:
-    "Brief wait before nudging so nearly-finished work settles cleanly (0–120000, step 1000, default 10000).",
-  thrashEscalationRoleLabel: "Thrash escalation role",
-  thrashEscalationRoleHint:
-    "Role suggested on sustained failure streaks (default consult; empty disables escalation hints).",
-  thrashEscalationRolePlaceholder: "consult (empty to disable)",
-  thrashEscalationModelLabel: "Thrash escalation model",
-  thrashEscalationModelHint:
-    "Optional model hint for escalation; leave empty to use normal routing.",
-  thrashEscalationModelPlaceholder: "Automatic routing",
+  exitGuardEnabledLabel: "Enable exit guard",
+  exitGuardEnabledHint:
+    "Prevent premature turn closure while direct subagents are running (yields to armed goals).",
+  exitGuardGuardJobsLabel: "Also guard background bash jobs",
+  exitGuardGuardJobsHint:
+    "Off by default so persistent local services are not blocked; enable to also hold exit for running bash jobs.",
+  exitGuardMaxWaitMsLabel: "Exit guard max wait (ms)",
+  exitGuardMaxWaitMsHint:
+    "Maximum duration to hold one blocking episode before releasing (0–7200000, step 60000, default 1800000; 0 = unlimited).",
+  dirtyEditGuardEnabledLabel: "Enable dirty-edit verification guard",
+  dirtyEditGuardEnabledHint:
+    "Zero-LLM check reminding the agent to run a build or test after workspace edits before finishing.",
+  dirtyEditGuardMaxNudgesLabel: "Dirty-edit guard max nudges",
+  dirtyEditGuardMaxNudgesHint: "Maximum reminders per turn (0–5, default 2).",
+  blindVerifierEnabledLabel: "Enable bias-free blind verifier (v14)",
+  blindVerifierEnabledHint:
+    "Clean-slate read-only completion audit with paginated read_session_turns and bias isolation on code edits.",
+  blindVerifierTriggerModeLabel: "Blind verifier trigger mode",
+  blindVerifierTriggerModeHint:
+    "Choose when blind verification runs: defaults to goal exit or workspace code changes so plain Q&A incurs zero extra calls.",
+  blindTriggerGoalExit: "Goal exit only",
+  blindTriggerCodeChanges: "Code changes",
+  blindTriggerGoalOrCode: "Goal exit or code changes",
+  blindVerifierAuditGoalPauseLabel: "Also audit goal pause",
+  blindVerifierAuditGoalPauseHint:
+    "Off by default (audits goal complete only); enable to also audit goal pause transitions.",
+  blindVerifierAuditTextOnlyTurnsLabel: "Audit text-only Q&A turns",
+  blindVerifierAuditTextOnlyTurnsHint:
+    "Off by default: plain text answers with no workspace file edits skip blind verification.",
+  blindVerifierMaxStepsLabel: "Max read-only audit steps",
+  blindVerifierMaxStepsHint: "Maximum read-only tool rounds per audit (1–20, default 10).",
+  blindVerifierMaxReviewsLabel: "Max rejection rounds per turn",
+  blindVerifierMaxReviewsHint:
+    "Maximum VERDICT: REJECT re-open / steering rounds per turn (0–5, default 2).",
+  blindVerifierProviderLabel: "Independent verifier provider",
+  blindVerifierProviderHint:
+    "Leave empty to reuse the current session model; must be paired with verifier model.",
+  blindVerifierModelLabel: "Independent verifier model",
+  blindVerifierModelHint:
+    "Leave empty to reuse the current session model; must be paired with verifier provider.",
+  handoffTargetCeilingTokensLabel: "Structured handoff ceiling (tokens)",
+  handoffTargetCeilingTokensHint:
+    "Target ceiling for large-window models (60000–1000000, default 600000; smaller windows use 0.80 ratio).",
+  handoffUnboundedOutputLabel: "Unbounded handoff output",
+  handoffUnboundedOutputHint:
+    "On by default: omit artificial maxTokens caps so reasoning models do not truncate handoff briefs.",
+  observationPackEnabledLabel: "Enable lossless ObservationPack",
+  observationPackEnabledHint:
+    "Keep recent outputs inline for KV-Cache while archiving oversized older outputs for lossless obs_recall.",
+  observationPackThresholdBytesLabel: "Archive threshold (bytes)",
+  observationPackThresholdBytesHint:
+    "Archive tool outputs at or above this byte size (4096–262144, step 1024, default 24576).",
+  observationPackFullSendsLabel: "Full-inline retention steps",
+  observationPackFullSendsHint:
+    "Number of steps to keep full output inline before folding (1–30, default 6).",
   webSearchMaxResultsLabel: "Max search results",
   webSearchMaxResultsHint: "Maximum merged sources kept per web_search call (1–25, default 10).",
   webSearchTimeoutMsLabel: "Search timeout (ms)",

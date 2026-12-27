@@ -67,32 +67,31 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 作业输出与等待   | `kagari-jobs` 提供 `job_output` / `job_list` / `job_kill`：`job_output` 兼具增量读取与事件驱动的 `wait`/`match` 等待（1s–3m），已结算未匹配立刻返回                                                     |
 | 统一 `bash`      | 收敛本地命令、inline Python/Node（`language` + `code`，落自动清理 scratch 文件并走预装解释器）、单脚本（`script` + `args`）与远程主机（`host` / `tmux`），统一 60s 前台转后台生命周期                   |
 | 三阶段卡死监护   | 统一监护 Native 与 AgentPort 子代理的 `llm-wait` / `llm-stream` / `tool:<name>` 三阶段：等待与工具阶段每 10m 提醒父代理不强杀，仅 `llm-stream` 冻结 3m 自动取消                                         |
-| Plan 模式        | 模型不能退出；owner 的 `/go` 退出并授权执行；goal 的 objective 带 spec 路径，不确定时回读契约而非相信记忆；worklog 为 append-only（owner 回溯与审计）                                                   |
-| 长期目标         | `dsh-better-goal` 提供域；`pause` 走 60s 用户依赖审查，`complete` 走 600s 只读证据审查；轮次上限由宿主固定，续跑提示不把轮次写进模型上下文                                                              |
+| Plan 模式        | 官方 `@deepseek-ai/dsh-plan-mode` 原生计划模式，零 runtime 劫持                                                                                                                                         |
+| 长期目标         | `dsh-better-goal` 提供目标域（`fixed` 1024 轮）；退出 Goal 或有工作区代码改动时由 `kagari-blind-verifier` 独立无偏盲审（`REJECT` 自动重新激活 Goal）                                                   |
 | PTC 等待豁免     | `dsh-better-ptc` 单例服务在等待工具运行期间暂停 `run_code` wall-clock deadline，覆盖 `exit_plan_mode`、`ask_user_question`、`wait_agent` 与 `job_output`                                                |
 | 24/7 提问交互    | `dsh-better-ask-user` 覆写 `ask_user_question` 与 Web 提问卡片：120s 输入续期倒计时；普通提问到期保持 pending（`native`），Goal 运行期到期采用带标记的默认选项（`default`）；计划审批与人工授权始终手动 |
-| Workflow / Ralph | 两者都以宿主配置值 `provider: spawn` 作为执行后端                                                                                                                                                       |
-| 压缩             | 自动压缩用 shipped 引擎；kagari 会话里的手动 `/compact` 带持久目标                                                                                                                                      |
-| 技能             | 目录与按需加载；7 个通用工作流技能随包自带，支持可选 `onDemand: true` frontmatter，宿主环境按需补充私有技能                                                                                             |
+| 交接与无损归档   | `kagari-handoff`（7 段式交接简报 + `600K` 上限 + 无截断输出）+ `kagari-observation-pack`（延迟 6 步内联保 KV-Cache、`>= 24 KiB` 内容寻址落盘与 `obs_recall` 无损召回）                                |
+| 技能             | 目录与按需加载；随包内置通用工作流技能，宿主环境按需补充私有技能                                                                                                                                        |
 
 ### 同源：dsh-apollo
 
 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 与本仓库同源：两支都在 DSH 上把工程工作流做成 preset，并在同一组问题上互相借鉴思想——
 
-| 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                                          |
-| ---------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
-| 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | 合并单一 `kagari-constitution` + `PROMPT_ARCHITECTURE.md` + `delegation.waitByDefault` |
-| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`subagent`/`wait_agent`、admission                                           |
-| 压缩       | better-compact：native / goal / handoff 三种模式                   | 用 better-compact 的 goal 模式（自动与手动同规则），配置在 profile 的伴随行            |
-| 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` 行：单一 `goal` 工具、`/goal`、宿主固定的轮次上限                    |
+| 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                                                          |
+| ---------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | Standard 模式 `kagari-constitution`（`kagari-ptc` 依 Waves 5–10 实证自动关闭）                         |
+| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 官方 `tool-subagent` / `tool-subagent-control` + 单一 `kagari-exit-guard` + `kagari-admission`         |
+| 交接与归档 | better-compact：native / goal / handoff 三种模式                   | 消融实证的 `kagari-handoff`（600K 无截断 7 段式交接）+ `kagari-observation-pack`（24 KiB / 6 无损归档） |
+| 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` + `kagari-dirty-edit-guard` + `kagari-blind-verifier`（v14 无偏盲审）                |
 
-两边实现独立，但 kagari 复用同一族的四个插件作为依赖（`dsh-better-goal` 提供目标域、`dsh-better-compact` 提供压缩引擎、`dsh-better-ptc` 提供 PTC deadline 豁免单例、`dsh-better-ask-user` 提供 24/7 提问等待与卡片）；它们不共享 kagari 的代码，装在同一 profile 时保留上游规范行 id。
+两边实现独立，但 kagari 复用同一族的三个插件作为依赖（`dsh-better-goal` 提供目标域、`dsh-better-ptc` 提供 PTC deadline 豁免单例、`dsh-better-ask-user` 提供 24/7 提问等待与卡片）；它们不共享 kagari 的代码，装在同一 profile 时保留上游规范行 id。
 
 ```mermaid
 flowchart TB
-    B["bundle<br/>kagari · better-compact · better-goal · better-ptc · better-ask-user"] --> R["agent preset：kagari"]
-    R --> O["官方行<br/>文件 · 执行 · jobs · skills · plan · 压缩"]
-    R --> K["kagari 插件<br/>调度 · 准入 · 观测 · 等待 · 监护"]
+    B["bundle<br/>kagari · better-goal · better-ptc · better-ask-user"] --> R["agent preset：kagari / kagari-ptc"]
+    R --> O["官方原语<br/>tool-fs · tool-bash · tool-jobs · tool-subagent · plan-mode"]
+    R --> K["8 个消融实证薄插件<br/>dirty-edit-guard · blind-verifier · handoff · observation-pack · exit-guard · admission"]
     O --> S["子会话"]
     K --> S
     S --> I["internal<br/>native spawn / fork"]
@@ -123,7 +122,7 @@ preset 注入唯一一条政策与调度纪律 section（`kagari:constitution`�
 
 每一节内部的小节清单以插件正文为准，`tests/constitution.test.mjs` 的锚点表逐个守住它们。
 
-宪法按**显式四类运行时拓扑**（`src/plugins/lib/tier.ts`）裁剪：`root`（L0）、`coordinator`（L1，角色或参数显式声明）、`worker`（L2，子代理默认，隐藏 `subagent` 并通过 `PARALLEL_SUGGESTION:` 向上提议并行）、`sidecar:inspector`（只读监察型 Sidecar，如 `kagari-goal-review`，复用 L0 前缀保 KV-Cache）与 `sidecar:infra`（基础设施型 Sidecar，如 `dsh-mnemon`，自动剥离宪法与 `persona-prefix`）。
+宪法现收敛为单一扁平层（`packages/kagari/src/plugins/constitution/index.ts`），并在 `kagari-ptc` 下自动关闭（依据 Waves 5–10 `-6.50%` `p=0.0063` 消融证据），对 `dsh-mnemon` 基础设施 sidecar 自动让位。
 
 外部 AgentPort 子代理（`codex` / `omp` / `claude`）遵循**能走 system 就走 system（`appendSystemPrompt`）、不支持则自动降级拼到 user prompt 顶部**的规则，无论角色配置 `system`、`appendSystem` 还是 `user` 均完整送达、绝不静默丢弃；模型族默认 harness 由 `modelHarnessDefaults`（如 `deepseek-*` → native、`gpt-*` → `agentport:codex`）与 `modelRoutes` 共同决定。
 
@@ -183,8 +182,8 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 
 `presets/kagari/roles/<role>/PERSONA.md` 是 8 个角色的正文（researcher / scout / tdd-tester / implementer / reviewer / code-quality-reviewer / roundtable / coordinator），`agent.cordis.yml` 的 `rolesRoot: roles` 指向它；`consult` 的 prompt 内联在组件里。正文随包发布，不依赖外部兄弟仓库。
 
-- 目录源：`source: <role>` 由 `src/plugins/spawn/roles.ts` 解析成该目录下的 `PERSONA.md`；`KAGARI_ROLES_ROOT` 仍可整体改指（fork 用），语义不变。
-- 来源与哈希见 [`presets/kagari/roles/README.md`](presets/kagari/roles/README.md)；frontmatter 已剥掉（`roles.ts` 运行时本来也会剥），从搬入本包起正文由本仓库维护，分叉是预期的。
+- 子代理与多模型委托直接使用官方 `@deepseek-ai/dsh-tool-subagent`（`subagent` / `subagent_fork`）与 `@deepseek-ai/dsh-tool-subagent-control`（`send_message` / `list_agents` / `wait_agent` / `interrupt_agent`），外部 CLI 由 `dsh-agentport` 通过官方 `ctx.subagents` provider 接入。
+- 详见 [`docs/HARNESS_DESIGN.md`](../../docs/HARNESS_DESIGN.md)。
 - `tests/preset.test.mjs` 守住四件事：9 个角色可加载、目录源就是包内文件、渲染出的 prompt 与文件逐字一致、正文不出现兄弟仓库名。
 
 ### 渐进式发现（按需技能）
@@ -212,7 +211,7 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 
 - 调用方给 `provider` + `model`（缺省落到默认路由），role 只提供 persona 与派发默认值。没有别名表：provider 是宿主自己的名字（如 `deepseek-official`、`gateway`、`agentport:codex`…），model 是该 provider 接受的产品模型 id；`subagent` 回报实际跑的三元组。
 - 角色把 prompt 渲染成 `user` / `system` / `appendSystem` 三种通道。内置角色与模型别名都在 `presets/kagari/agent.cordis.yml`，本页不复制它们。
-- 通道按 provider 能力降级：native provider 没有请求的槽位时（`fork` 本身没有启动期 system/append 槽，旧 host 上的 provider 也可能不声明 `systemPrompt`/`appendSystemPrompt`），角色 prompt 合并进 user 消息，`subagent` 不因此失败。external 角色由 `src/plugins/spawn/external-payload.ts` 按 system 优先 / user 兜底组装：`system` 与 `appendSystem` 均经 AgentPort 运行信封的 `appendSystemPrompt` 送达（adapter 不支持或配置强制 `user` 时自动拼到 user 消息顶部），`user` 通道直接拼进 user 消息，不再拒绝 `channel: system` 或静默丢弃角色正文。
+- 通道按 provider 能力降级：native provider 与 `dsh-agentport` 均通过官方 `ctx.subagents` provider 协议协商 system/append 槽位。
 - 长推理不算停滞：AgentPort external 子会话在回合进行中写节流的 `plugin:agentport/activity` 记录，`kagari-watchdog` 的三阶段停滞监护与 `list_agents` 都按会话事件时间折叠活动，所以 Codex 长时间思考不会被流式停滞判定当成冻结（也就不会被上层误中断）。AgentPort 侧记录字段与节流规则见 [AgentPort README](../agentport/README.md#activity-records)。
 - 复杂或高风险变更不接受单模型批准：两塔并行、互不通气，收集后取并集与最严格结论；分歧本身是一条 finding。
 
@@ -233,7 +232,7 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 >
 > `dsh-kagari` 已通过 `package.json` 的 `dsh.bundle.patch` 打包并按序挂载 `dsh-agentport`（`patches/agentport.cordis.patch.yml` 排在 `cordis.patch.yml` 之前）以及全部核心、工作区与社区依赖；**不要**同时执行 `dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'`（否则会重复插入 `- id: agentport` 行）。仅在不安装 `dsh-kagari` 时才单独链接 `packages/agentport`。
 >
-> `dsh-better-goal`（以及 `dsh-better-compact`）从 npm/GitHub 安装时随依赖带入；若用 `link:` 指向本地工作副本且 profile 的 `node_modules` 未解析到它，需单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.9`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/1024。
+> `dsh-better-goal` 从 npm/GitHub 安装时随依赖带入；若用 `link:` 指向本地工作副本且 profile 的 `node_modules` 未解析到它，需单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.9`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/1024。
 
 - `dsh-kagari` 的整合 patch 已自动将 `agentport` 挂载在 `kagari` 之前；若仅单独使用 `packages/agentport` 与其他 preset 组合，则需确保 `dsh-agentport` 排在消费它的 preset 之前。Headless 场景关闭可选 Web/记忆行及覆盖 `KAGARI_MEMORY_ENDPOINT` 的方式见 [`docs/getting-started.md`](../../docs/getting-started.md)。
 - 重启后在预设选择器里选「篝火模式」（`kagari`），或设 `agent-preset-registry.selectedDefault: kagari`。
@@ -275,15 +274,14 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json --no
 
 ## 配置在哪
 
-配置的落点是 `presets/kagari/agent.cordis.yml`（包括 `kagari-watchdog` 的 `job` 与 `stalled` 三阶段监护策略）；goal 域与提问等待行是例外——两者都自带设置页，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 `dsh-better-compact` 行上），配置 `spill-policy` 与 `agent-team`，关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 1024`、`jobWaitSeconds: 60`），并关闭 `ui-user-questions` 后插入 `dsh-better-ptc` 与 `dsh-better-ask-user`（`questionTimeoutSeconds: 120`、`timeoutBehavior: native`、`goalTimeoutBehavior: default`；preset 里的 `tool-ask-user` 保持启用供其 shadow）。**轮次与提问等待策略改在对应 host 行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML 仍要重启 DSH。
+配置的落点是 `presets/kagari/agent.cordis.yml`（8 个消融实证薄插件与官方原语）以及 Web Settings 实时设置页（无需重启即对新会话生效）；goal 域与提问等待行自带设置页，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 `kagari` / `kagari-ptc` 预设，配置 `spill-policy`（`maxInlineTokens: 16000`）与 `agent-team`，关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 1024`、`jobWaitSeconds: 60`），并关闭 `ui-user-questions` 后插入 `dsh-better-ptc` 与 `dsh-better-ask-user`（`questionTimeoutSeconds: 120`、`timeoutBehavior: native`、`goalTimeoutBehavior: default`；preset 里的 `tool-ask-user` 保持启用供其 shadow）。
 
 ## 依赖方向
 
 - **AgentPort 与 kagari 同仓库，仍是独立子包**：`packages/agentport` 有自己的 `package.json` 与 bundle patch，可脱离 kagari 独立安装；同时 `dsh-kagari` 将其作为依赖打包并通过 `patches/agentport.cordis.patch.yml` 自动挂载，安装 `dsh-kagari` 时不要重复链接 `packages/agentport`。
-- **目标域、压缩、PTC 豁免与提问交互属于 better 插件族**：`dsh-better-goal`（域）、`dsh-better-compact`（压缩）、`dsh-better-ptc`（PTC deadline 豁免）与 `dsh-better-ask-user`（24/7 提问）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 拒绝在原生 goal 服务仍在时挂载（直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled；`dsh-better-ask-user` 的 `0.3.10` 替换官方 Web 卡片并 shadow `ask_user_question`，所以 host 层禁用 `ui-user-questions` 同时 preset 层保留 `tool-ask-user`。
-- AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；控制面只有 kagari 的五面。
-- internal 角色只走 native spawn；external 角色在 provider 缺失时 fail loud，不静默换模型。
-- **角色正文、宪法与通用技能都在本仓库**：`presets/kagari/roles/` 的角色头、`kagari:constitution` 的可移植层、`presets/kagari/skills/` 的 7 个通用技能随包发布，不依赖外部兄弟仓库（见「角色正文」「宪法层」「随包技能」）。
+- **目标域、PTC 豁免与提问交互属于 better 插件族**：`dsh-better-goal`（域）、`dsh-better-ptc`（PTC deadline 豁免）与 `dsh-better-ask-user`（24/7 提问）作为依赖安装，kagari 只组合，不复制实现；上下文交接与无损归档由消融实证的 `kagari-handoff` + `kagari-observation-pack` 原生提供。`dsh-better-goal` 拒绝在原生 goal 服务仍在时挂载（直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled；`dsh-better-ask-user` 替换官方 Web 卡片并 shadow `ask_user_question`，所以 host 层禁用 `ui-user-questions` 同时 preset 层保留 `tool-ask-user`。
+- AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；调度直接复用官方 `tool-subagent` / `tool-subagent-control`。
+- **宪法与通用技能都在本仓库**：`kagari:constitution` 的可移植层、`presets/kagari/skills/` 的随包技能与设计宪章 [`docs/HARNESS_DESIGN.md`](../../docs/HARNESS_DESIGN.md) 均随包发布。
 - 本机特有的私有技能（例如 `secrets`）留在宿主技能目录，宪法路由表通过运行时 `ctx.skills.snapshot()` 按存在性动态挂载。
 
 ## 边界与未实现
@@ -293,7 +291,7 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json --no
 - **既有 goal 的轮次上限会被压到 1024**：`roundLimitMode: fixed` 下每次准入都解析成 1024，原生时代显式设过更高 cap 的 goal 会被对齐到 1024；已跑过 1024 轮的 goal 因此既不会再续跑也无法 `resume`。要保留旧 cap，把该行换成 `roundLimitMode: agent`。
 - **模型侧没有 `blocked`**：better-goal 的 enhanced 实现只暴露 `get/set/pause/complete/resume`；`pause` 必须先通过 internal review，带原因的阻塞由人类 `/goal fail <reason>` 写入。
 - **不要同时显式安装 `dsh-better-dsh`**：两套 patch 会声明同一批行 id，哪个 config 生效取决于加载顺序（该项目文档称 0.2.2-rc.1 会拒绝对同一 id 写配置）；只保留 kagari 这一个入口。
-- **native / external 通道降级**：native provider 不声明请求的 system/append 槽（`fork` 总是如此）时，角色 prompt 合并进 user 消息；external 角色由 `src/plugins/spawn/external-payload.ts` 优先通过 `appendSystemPrompt` 送达（含 `channel: system` 与 `appendSystem`），adapter 不支持或配置强制 `user` 时自动降级到 user 消息顶部。
+- **native / external 通道降级**：均走官方 `ctx.subagents` provider 能力协商。
 - **`held` 在旧 host 上回退为 deny**：没有 held 决策或 held job 能力的宿主退回旧行为。
 - **目录 / retention / 并发 cursor 预算**：上游没有 kagari 需要的一等公民面。
 

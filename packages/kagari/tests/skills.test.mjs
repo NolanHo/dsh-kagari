@@ -4,7 +4,6 @@ import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { constitutionText } from "../lib/plugins/constitution/index.js";
 import {
@@ -14,19 +13,6 @@ import {
   skillsDir,
   splitFrontmatter,
 } from "../lib/plugins/skills/index.js";
-
-const rolesDir = fileURLToPath(new URL("../presets/kagari/roles/", import.meta.url));
-
-/** Recursively list files under a directory. */
-async function walkFiles(dir) {
-  const out = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...(await walkFiles(full)));
-    else if (entry.isFile()) out.push(full);
-  }
-  return out;
-}
 
 const RETIRED_SURFACES_RE =
   /\b(?:job_wait|kagari-runner|kagari-job-wait|kagari-job-condition|subagent_read|wait_for|secretary)\b/;
@@ -153,10 +139,20 @@ test("the bundle ships all 7 portable workflow skills within byte budgets", asyn
   }
 });
 
-test("bundled skills, roles, and assembled prompts stay portable and free of retired names", async () => {
+/** Recursively list files under a directory. */
+async function walkFiles(dir) {
+  const out = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...(await walkFiles(full)));
+    else if (entry.isFile()) out.push(full);
+  }
+  return out;
+}
+
+test("bundled skills and assembled prompts stay portable and free of retired names", async () => {
   const skillFiles = await walkFiles(skillsDir);
-  const roleFiles = await walkFiles(rolesDir);
-  for (const file of [...skillFiles, ...roleFiles]) {
+  for (const file of skillFiles) {
     const content = await readFile(file, "utf8");
     assert.doesNotMatch(
       content,
@@ -171,16 +167,10 @@ test("bundled skills, roles, and assembled prompts stay portable and free of ret
     assert.doesNotMatch(content, ABS_HOST_PATH_RE, `${file} carries an absolute host path`);
   }
 
-  // Rendered model-visible prompt sections must stay equally clean.
-  for (const [label, rendered] of [
-    ["constitution(root,wait)", constitutionText({ tier: "root", waitByDefault: true })],
-    ["constitution(coordinator)", constitutionText({ tier: "coordinator", waitByDefault: false })],
-    ["constitution(worker)", constitutionText({ tier: "worker", waitByDefault: false })],
-  ]) {
-    assert.doesNotMatch(rendered, RETIRED_SURFACES_RE, `${label} names a retired surface`);
-    assert.doesNotMatch(rendered, DEPLOYMENT_LEAK_RE, `${label} leaks a private deployment name`);
-    assert.doesNotMatch(rendered, ABS_HOST_PATH_RE, `${label} carries an absolute host path`);
-  }
+  const rendered = constitutionText();
+  assert.doesNotMatch(rendered, RETIRED_SURFACES_RE, "constitution names a retired surface");
+  assert.doesNotMatch(rendered, DEPLOYMENT_LEAK_RE, "constitution leaks a private deployment name");
+  assert.doesNotMatch(rendered, ABS_HOST_PATH_RE, "constitution carries an absolute host path");
 });
 
 test("every relative skill link and constitution reference resolves cleanly", async () => {

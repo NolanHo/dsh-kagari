@@ -16,8 +16,8 @@
         # Only these aliases (plus the account's ssh config, by default) can
         # be used with the shell tool.
         hosts:
-          mint-dev-2700x-worker-3:
-            target: mint-dev-2700x-worker-3
+          mint-dev-6:
+            target: mint-dev-6
             # Optional per-host overrides:
             # root: /var/lib/dsh-shellout
             # cwd: /root

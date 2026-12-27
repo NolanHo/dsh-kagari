@@ -3,6 +3,26 @@
     "tools/pre-execute": "event name, not a path",
     "tools/post-execute": "event name, not a path"
   },
+  ".agents/designs/20261117-watchdog-policies.md": {
+    "packages/kagari/src/plugins/watchdog/index.ts": "historical design path retired in Phase 2",
+    "packages/kagari/src/plugins/job-watchdog/index.ts": "historical design path retired in Phase 1"
+  },
+  ".agents/designs/20261119-adopt-better-subagent-wait.md": {
+    "packages/kagari/src/plugins/lib/activity.ts": "historical design path retired in Phase 2"
+  },
+  ".agents/designs/20261119-no-per-call-skill-filter.md": {
+    "packages/kagari/src/plugins/lib/subagents.ts": "historical design path retired in Phase 2"
+  },
+  ".agents/designs/20261119-tool-vocabulary-alignment.md": {
+    "packages/kagari/src/plugins/spawn/index.ts": "historical design path retired in Phase 2",
+    "packages/kagari/src/plugins/control/index.ts": "historical design path retired in Phase 2"
+  },
+  ".agents/designs/20261121-sup-env-stream-native-bash.md": {
+    "packages/kagari/src/plugins/bash/index.ts": "historical design path retired in Phase 1"
+  },
+  "docs/HARNESS_DESIGN.md": {
+    "tools/pre-execute": "event name, not a path"
+  },
   "docs/mechanisms/execution-and-jobs.md": {
     "tools/result": "event name, not a path"
   },

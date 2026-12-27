@@ -53,11 +53,10 @@ function walkMarkdown(dir) {
   return found.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/** Model-visible text: prompt sections, roles, skills, the package description, and the docs. */
+/** Model-visible text: prompt sections, skills, the package description, and the docs. */
 const PROMPT_SOURCES = [
   "packages/kagari/presets/kagari/agent.cordis.yml",
   "packages/kagari/presets/kagari/preset.yml",
-  ...walkMarkdown("packages/kagari/presets/kagari/roles"),
   ...walkMarkdown("packages/kagari/presets/kagari/skills"),
   "packages/kagari/README.md",
   "docs/architecture.md",

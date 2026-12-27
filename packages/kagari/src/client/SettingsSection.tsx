@@ -258,198 +258,321 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
           ) : null}
 
           <div className="kagari-settings-group">
-            <h3 className="kagari-settings-group-title">{t("groupDelegation")}</h3>
-            <div className="kagari-settings-card">
-              <ToggleRow
-                field={state.fields.waitByDefault}
-                label={t("waitByDefaultLabel")}
-                hint={t("waitByDefaultHint")}
-                overriddenLabel={overriddenLabel}
-                resetLabel={resetLabel}
-                disabled={disabled}
-                onChange={(checked) => {
-                  props.setBoolean("waitByDefault", checked);
-                }}
-                onReset={() => {
-                  props.resetField("waitByDefault");
-                }}
-              />
-              <TextRow
-                id="kagari-settings-max-depth"
-                field={state.fields.maxDepth}
-                label={t("maxDepthLabel")}
-                hint={t("maxDepthHint")}
-                numeric
-                errorText={fieldErrorText(state.fields.maxDepth.error, t)}
-                overriddenLabel={overriddenLabel}
-                resetLabel={resetLabel}
-                disabled={disabled}
-                onChange={(text) => {
-                  props.setText("maxDepth", text);
-                }}
-                onReset={() => {
-                  props.resetField("maxDepth");
-                }}
-              />
-              <ToggleRow
-                field={state.fields.allowNative}
-                label={t("allowNativeLabel")}
-                hint={t("allowNativeHint")}
-                overriddenLabel={overriddenLabel}
-                resetLabel={resetLabel}
-                disabled={disabled}
-                onChange={(checked) => {
-                  props.setBoolean("allowNative", checked);
-                }}
-                onReset={() => {
-                  props.resetField("allowNative");
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="kagari-settings-group">
-            <h3 className="kagari-settings-group-title">{t("groupModelDefaults")}</h3>
-            <div className="kagari-settings-card">
-              <TextRow
-                id="kagari-settings-default-provider"
-                field={state.fields.defaultProvider}
-                label={t("defaultProviderLabel")}
-                hint={t("defaultProviderHint")}
-                placeholder={t("defaultProviderPlaceholder")}
-                errorText={fieldErrorText(state.fields.defaultProvider.error, t)}
-                overriddenLabel={overriddenLabel}
-                resetLabel={resetLabel}
-                disabled={disabled}
-                onChange={(text) => {
-                  props.setText("defaultProvider", text);
-                }}
-                onReset={() => {
-                  props.resetField("defaultProvider");
-                }}
-              />
-              <TextRow
-                id="kagari-settings-default-model"
-                field={state.fields.defaultModel}
-                label={t("defaultModelLabel")}
-                hint={t("defaultModelHint")}
-                placeholder={t("defaultModelPlaceholder")}
-                errorText={fieldErrorText(state.fields.defaultModel.error, t)}
-                overriddenLabel={overriddenLabel}
-                resetLabel={resetLabel}
-                disabled={disabled}
-                onChange={(text) => {
-                  props.setText("defaultModel", text);
-                }}
-                onReset={() => {
-                  props.resetField("defaultModel");
-                }}
-              />
-              {state.providerModelError ? (
-                <p className="kagari-settings-pair-error" role="alert">
-                  {t("providerModelPair")}
-                </p>
-              ) : null}
-              <TextRow
-                id="kagari-settings-default-effort"
-                field={state.fields.defaultReasoningEffort}
-                label={t("defaultReasoningEffortLabel")}
-                hint={t("defaultReasoningEffortHint")}
-                placeholder={t("defaultReasoningEffortPlaceholder")}
-                errorText={fieldErrorText(state.fields.defaultReasoningEffort.error, t)}
-                overriddenLabel={overriddenLabel}
-                resetLabel={resetLabel}
-                disabled={disabled}
-                onChange={(text) => {
-                  props.setText("defaultReasoningEffort", text);
-                }}
-                onReset={() => {
-                  props.resetField("defaultReasoningEffort");
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="kagari-settings-group">
             <h3 className="kagari-settings-group-title">{t("groupGuards")}</h3>
             <div className="kagari-settings-card">
               <ToggleRow
-                field={state.fields.turnGuardEnabled}
-                label={t("turnGuardEnabledLabel")}
-                hint={t("turnGuardEnabledHint")}
+                field={state.fields.exitGuardEnabled}
+                label={t("exitGuardEnabledLabel")}
+                hint={t("exitGuardEnabledHint")}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
                 onChange={(checked) => {
-                  props.setBoolean("turnGuardEnabled", checked);
+                  props.setBoolean("exitGuardEnabled", checked);
                 }}
                 onReset={() => {
-                  props.resetField("turnGuardEnabled");
+                  props.resetField("exitGuardEnabled");
                 }}
               />
               <ToggleRow
-                field={state.fields.turnGuardVerifyEdits}
-                label={t("turnGuardVerifyEditsLabel")}
-                hint={t("turnGuardVerifyEditsHint")}
+                field={state.fields.exitGuardGuardJobs}
+                label={t("exitGuardGuardJobsLabel")}
+                hint={t("exitGuardGuardJobsHint")}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
                 onChange={(checked) => {
-                  props.setBoolean("turnGuardVerifyEdits", checked);
+                  props.setBoolean("exitGuardGuardJobs", checked);
                 }}
                 onReset={() => {
-                  props.resetField("turnGuardVerifyEdits");
+                  props.resetField("exitGuardGuardJobs");
                 }}
               />
               <TextRow
-                id="kagari-settings-turn-guard-grace"
-                field={state.fields.turnGuardGraceMs}
-                label={t("turnGuardGraceMsLabel")}
-                hint={t("turnGuardGraceMsHint")}
+                id="kagari-settings-exit-guard-max-wait"
+                field={state.fields.exitGuardMaxWaitMs}
+                label={t("exitGuardMaxWaitMsLabel")}
+                hint={t("exitGuardMaxWaitMsHint")}
                 numeric
-                errorText={fieldErrorText(state.fields.turnGuardGraceMs.error, t)}
+                errorText={fieldErrorText(state.fields.exitGuardMaxWaitMs.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
                 onChange={(text) => {
-                  props.setText("turnGuardGraceMs", text);
+                  props.setText("exitGuardMaxWaitMs", text);
                 }}
                 onReset={() => {
-                  props.resetField("turnGuardGraceMs");
+                  props.resetField("exitGuardMaxWaitMs");
+                }}
+              />
+              <ToggleRow
+                field={state.fields.dirtyEditGuardEnabled}
+                label={t("dirtyEditGuardEnabledLabel")}
+                hint={t("dirtyEditGuardEnabledHint")}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(checked) => {
+                  props.setBoolean("dirtyEditGuardEnabled", checked);
+                }}
+                onReset={() => {
+                  props.resetField("dirtyEditGuardEnabled");
                 }}
               />
               <TextRow
-                id="kagari-settings-thrash-role"
-                field={state.fields.thrashEscalationRole}
-                label={t("thrashEscalationRoleLabel")}
-                hint={t("thrashEscalationRoleHint")}
-                placeholder={t("thrashEscalationRolePlaceholder")}
-                errorText={fieldErrorText(state.fields.thrashEscalationRole.error, t)}
+                id="kagari-settings-dirty-edit-max-nudges"
+                field={state.fields.dirtyEditGuardMaxNudges}
+                label={t("dirtyEditGuardMaxNudgesLabel")}
+                hint={t("dirtyEditGuardMaxNudgesHint")}
+                numeric
+                errorText={fieldErrorText(state.fields.dirtyEditGuardMaxNudges.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
                 onChange={(text) => {
-                  props.setText("thrashEscalationRole", text);
+                  props.setText("dirtyEditGuardMaxNudges", text);
                 }}
                 onReset={() => {
-                  props.resetField("thrashEscalationRole");
+                  props.resetField("dirtyEditGuardMaxNudges");
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="kagari-settings-group">
+            <h3 className="kagari-settings-group-title">{t("groupBlindVerifier")}</h3>
+            <div className="kagari-settings-card">
+              <ToggleRow
+                field={state.fields.blindVerifierEnabled}
+                label={t("blindVerifierEnabledLabel")}
+                hint={t("blindVerifierEnabledHint")}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(checked) => {
+                  props.setBoolean("blindVerifierEnabled", checked);
+                }}
+                onReset={() => {
+                  props.resetField("blindVerifierEnabled");
+                }}
+              />
+              <div className="kagari-settings-row">
+                <div className="kagari-settings-row-head">
+                  <span className="kagari-settings-label">
+                    {t("blindVerifierTriggerModeLabel")}
+                  </span>
+                  {state.fields.blindVerifierTriggerMode.overridden ? (
+                    <span className="kagari-settings-badges">
+                      <Tag tone="neutral">{overriddenLabel}</Tag>
+                      <button
+                        type="button"
+                        className="kagari-settings-reset-link"
+                        disabled={disabled}
+                        onClick={() => {
+                          props.resetField("blindVerifierTriggerMode");
+                        }}
+                      >
+                        {resetLabel}
+                      </button>
+                    </span>
+                  ) : null}
+                </div>
+                <SegmentedControl<string>
+                  id="kagari-settings-blind-trigger-mode"
+                  className="kagari-settings-segmented"
+                  label={t("blindVerifierTriggerModeLabel")}
+                  value={state.fields.blindVerifierTriggerMode.text || "goal-exit-or-code-changes"}
+                  disabled={disabled}
+                  options={[
+                    { value: "goal-exit-or-code-changes", label: t("blindTriggerGoalOrCode") },
+                    { value: "goal-exit", label: t("blindTriggerGoalExit") },
+                    { value: "code-changes", label: t("blindTriggerCodeChanges") },
+                  ]}
+                  onChange={(value) => {
+                    props.setText("blindVerifierTriggerMode", value);
+                  }}
+                />
+                <p className="kagari-settings-hint">{t("blindVerifierTriggerModeHint")}</p>
+              </div>
+              <ToggleRow
+                field={state.fields.blindVerifierAuditGoalPause}
+                label={t("blindVerifierAuditGoalPauseLabel")}
+                hint={t("blindVerifierAuditGoalPauseHint")}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(checked) => {
+                  props.setBoolean("blindVerifierAuditGoalPause", checked);
+                }}
+                onReset={() => {
+                  props.resetField("blindVerifierAuditGoalPause");
+                }}
+              />
+              <ToggleRow
+                field={state.fields.blindVerifierAuditTextOnlyTurns}
+                label={t("blindVerifierAuditTextOnlyTurnsLabel")}
+                hint={t("blindVerifierAuditTextOnlyTurnsHint")}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(checked) => {
+                  props.setBoolean("blindVerifierAuditTextOnlyTurns", checked);
+                }}
+                onReset={() => {
+                  props.resetField("blindVerifierAuditTextOnlyTurns");
                 }}
               />
               <TextRow
-                id="kagari-settings-thrash-model"
-                field={state.fields.thrashEscalationModel}
-                label={t("thrashEscalationModelLabel")}
-                hint={t("thrashEscalationModelHint")}
-                placeholder={t("thrashEscalationModelPlaceholder")}
-                errorText={fieldErrorText(state.fields.thrashEscalationModel.error, t)}
+                id="kagari-settings-blind-max-steps"
+                field={state.fields.blindVerifierMaxSteps}
+                label={t("blindVerifierMaxStepsLabel")}
+                hint={t("blindVerifierMaxStepsHint")}
+                numeric
+                errorText={fieldErrorText(state.fields.blindVerifierMaxSteps.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
                 onChange={(text) => {
-                  props.setText("thrashEscalationModel", text);
+                  props.setText("blindVerifierMaxSteps", text);
                 }}
                 onReset={() => {
-                  props.resetField("thrashEscalationModel");
+                  props.resetField("blindVerifierMaxSteps");
+                }}
+              />
+              <TextRow
+                id="kagari-settings-blind-max-reviews"
+                field={state.fields.blindVerifierMaxReviews}
+                label={t("blindVerifierMaxReviewsLabel")}
+                hint={t("blindVerifierMaxReviewsHint")}
+                numeric
+                errorText={fieldErrorText(state.fields.blindVerifierMaxReviews.error, t)}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(text) => {
+                  props.setText("blindVerifierMaxReviews", text);
+                }}
+                onReset={() => {
+                  props.resetField("blindVerifierMaxReviews");
+                }}
+              />
+              <TextRow
+                id="kagari-settings-blind-provider"
+                field={state.fields.blindVerifierProvider}
+                label={t("blindVerifierProviderLabel")}
+                hint={t("blindVerifierProviderHint")}
+                placeholder={t("defaultProviderPlaceholder")}
+                errorText={state.providerModelError ? t("providerModelPair") : null}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(text) => {
+                  props.setText("blindVerifierProvider", text);
+                }}
+                onReset={() => {
+                  props.resetField("blindVerifierProvider");
+                }}
+              />
+              <TextRow
+                id="kagari-settings-blind-model"
+                field={state.fields.blindVerifierModel}
+                label={t("blindVerifierModelLabel")}
+                hint={t("blindVerifierModelHint")}
+                placeholder={t("defaultModelPlaceholder")}
+                errorText={state.providerModelError ? t("providerModelPair") : null}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(text) => {
+                  props.setText("blindVerifierModel", text);
+                }}
+                onReset={() => {
+                  props.resetField("blindVerifierModel");
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="kagari-settings-group">
+            <h3 className="kagari-settings-group-title">{t("groupHandoff")}</h3>
+            <div className="kagari-settings-card">
+              <TextRow
+                id="kagari-settings-handoff-ceiling"
+                field={state.fields.handoffTargetCeilingTokens}
+                label={t("handoffTargetCeilingTokensLabel")}
+                hint={t("handoffTargetCeilingTokensHint")}
+                numeric
+                errorText={fieldErrorText(state.fields.handoffTargetCeilingTokens.error, t)}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(text) => {
+                  props.setText("handoffTargetCeilingTokens", text);
+                }}
+                onReset={() => {
+                  props.resetField("handoffTargetCeilingTokens");
+                }}
+              />
+              <ToggleRow
+                field={state.fields.handoffUnboundedOutput}
+                label={t("handoffUnboundedOutputLabel")}
+                hint={t("handoffUnboundedOutputHint")}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(checked) => {
+                  props.setBoolean("handoffUnboundedOutput", checked);
+                }}
+                onReset={() => {
+                  props.resetField("handoffUnboundedOutput");
+                }}
+              />
+              <ToggleRow
+                field={state.fields.observationPackEnabled}
+                label={t("observationPackEnabledLabel")}
+                hint={t("observationPackEnabledHint")}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(checked) => {
+                  props.setBoolean("observationPackEnabled", checked);
+                }}
+                onReset={() => {
+                  props.resetField("observationPackEnabled");
+                }}
+              />
+              <TextRow
+                id="kagari-settings-obspack-threshold"
+                field={state.fields.observationPackThresholdBytes}
+                label={t("observationPackThresholdBytesLabel")}
+                hint={t("observationPackThresholdBytesHint")}
+                numeric
+                errorText={fieldErrorText(state.fields.observationPackThresholdBytes.error, t)}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(text) => {
+                  props.setText("observationPackThresholdBytes", text);
+                }}
+                onReset={() => {
+                  props.resetField("observationPackThresholdBytes");
+                }}
+              />
+              <TextRow
+                id="kagari-settings-obspack-sends"
+                field={state.fields.observationPackFullSends}
+                label={t("observationPackFullSendsLabel")}
+                hint={t("observationPackFullSendsHint")}
+                numeric
+                errorText={fieldErrorText(state.fields.observationPackFullSends.error, t)}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(text) => {
+                  props.setText("observationPackFullSends", text);
+                }}
+                onReset={() => {
+                  props.resetField("observationPackFullSends");
                 }}
               />
             </div>
@@ -490,46 +613,6 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
                 }}
                 onReset={() => {
                   props.resetField("webSearchTimeoutMs");
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="kagari-settings-group">
-            <h3 className="kagari-settings-group-title">{t("groupMicroCompact")}</h3>
-            <div className="kagari-settings-card">
-              <TextRow
-                id="kagari-settings-compact-steps"
-                field={state.fields.microCompactKeepRecentSteps}
-                label={t("microCompactKeepRecentStepsLabel")}
-                hint={t("microCompactKeepRecentStepsHint")}
-                numeric
-                errorText={fieldErrorText(state.fields.microCompactKeepRecentSteps.error, t)}
-                overriddenLabel={overriddenLabel}
-                resetLabel={resetLabel}
-                disabled={disabled}
-                onChange={(text) => {
-                  props.setText("microCompactKeepRecentSteps", text);
-                }}
-                onReset={() => {
-                  props.resetField("microCompactKeepRecentSteps");
-                }}
-              />
-              <TextRow
-                id="kagari-settings-compact-idle"
-                field={state.fields.microCompactIdleMs}
-                label={t("microCompactIdleMsLabel")}
-                hint={t("microCompactIdleMsHint")}
-                numeric
-                errorText={fieldErrorText(state.fields.microCompactIdleMs.error, t)}
-                overriddenLabel={overriddenLabel}
-                resetLabel={resetLabel}
-                disabled={disabled}
-                onChange={(text) => {
-                  props.setText("microCompactIdleMs", text);
-                }}
-                onReset={() => {
-                  props.resetField("microCompactIdleMs");
                 }}
               />
             </div>
