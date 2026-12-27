@@ -37,6 +37,8 @@
 
 - id: kagari-constitution
   name: ./plugins/constitution/index.js
+  config:
+    proactiveGoal: false
 
 # ── files and execution (official DSH primitives + admission gate) ──────────
 
@@ -152,6 +154,7 @@
     maxSteps: 10
     maxReviews: 2
     timeoutMs: 360000
+    model: deepseek-flash
 
 # ── conversation utilities ──────────────────────────────────────────────────
 

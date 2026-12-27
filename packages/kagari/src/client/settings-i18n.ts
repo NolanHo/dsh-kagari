@@ -29,7 +29,8 @@ const zh = {
   invalidRange: "数值超出允许范围。",
   invalidStep: "数值不符合步进约束。",
   invalidQuestionTimeout: "请输入 -1（不限时）或 1–2147483 之间的整数秒数。",
-  providerModelPair: "默认 Provider 与默认 Model 必须同时填写或同时留空。",
+  providerModelPair:
+    "指定了独立 Provider 时必须同时填写盲审 Model（留空 Provider 则复用当前会话 Provider）。",
   groupDelegation: "子代理委托",
   groupModelDefaults: "默认模型与推理",
   groupGuards: "退出守卫与编辑校验",
@@ -61,6 +62,9 @@ const zh = {
   defaultReasoningEffortLabel: "默认推理强度",
   defaultReasoningEffortHint: "可选推理强度覆写（如 low / medium / high）；留空继承默认。",
   defaultReasoningEffortPlaceholder: "继承默认",
+  constitutionProactiveGoalLabel: "允许模型主动进入 Goal 模式",
+  constitutionProactiveGoalHint:
+    "默认关闭（推荐）：仅在你显式使用 /goal 或明确要求无人值守时进入 Goal，避免日常对话误触 1024 轮自动循环；评测或 24/7 场景可开启。",
   exitGuardEnabledLabel: "启用退出守卫",
   exitGuardEnabledHint: "当仍有直属子代理运行时阻止过早结束回合（有 Goal 时让位给 better-goal）。",
   exitGuardGuardJobsLabel: "同时守卫后台 Bash 作业",
@@ -93,9 +97,10 @@ const zh = {
   blindVerifierMaxReviewsLabel: "单回合最大打回次数",
   blindVerifierMaxReviewsHint: "盲审返回 REJECT 时最多重新打开目标/引导修复的次数（0–5，默认 2）。",
   blindVerifierProviderLabel: "盲审独立 Provider",
-  blindVerifierProviderHint: "留空则复用当前会话模型；需与盲审独立 Model 成对配置。",
-  blindVerifierModelLabel: "盲审独立 Model",
-  blindVerifierModelHint: "留空则复用当前会话模型；需与盲审独立 Provider 成对配置。",
+  blindVerifierProviderHint: "留空则复用当前会话 Provider；填写时需同时指定盲审 Model。",
+  blindVerifierModelLabel: "盲审模型（默认 deepseek-flash）",
+  blindVerifierModelHint:
+    "默认使用 deepseek-flash（当前 Provider 不可用时自动回退会话模型）；清空表示始终复用当前会话模型。",
   handoffTargetCeilingTokensLabel: "结构化交接上限（tokens）",
   handoffTargetCeilingTokensHint:
     "大窗口模型的目标交接阈值（60000–1000000，默认 600000；更小窗口自动按 0.80 比例触发）。",
@@ -146,7 +151,8 @@ const en = {
   invalidRange: "Value is out of the allowed range.",
   invalidStep: "Value must match the required step increment.",
   invalidQuestionTimeout: "Enter -1 (unlimited) or an integer between 1 and 2147483 seconds.",
-  providerModelPair: "Default provider and default model must both be set or both left empty.",
+  providerModelPair:
+    "Verifier model is required when an independent provider is specified (leave provider empty to inherit the active session provider).",
   groupDelegation: "Delegation",
   groupModelDefaults: "Model defaults",
   groupGuards: "Guards & verification",
@@ -184,6 +190,9 @@ const en = {
   defaultReasoningEffortHint:
     "Optional reasoning effort override (e.g. low / medium / high); empty inherits default.",
   defaultReasoningEffortPlaceholder: "Inherit default",
+  constitutionProactiveGoalLabel: "Allow proactive Goal entry",
+  constitutionProactiveGoalHint:
+    "Off by default (recommended): enter Goal mode only on explicit /goal or unattended requests so daily sessions never arm 1024-round loops accidentally.",
   exitGuardEnabledLabel: "Enable exit guard",
   exitGuardEnabledHint:
     "Prevent premature turn closure while direct subagents are running (yields to armed goals).",
@@ -220,10 +229,10 @@ const en = {
     "Maximum VERDICT: REJECT re-open / steering rounds per turn (0–5, default 2).",
   blindVerifierProviderLabel: "Independent verifier provider",
   blindVerifierProviderHint:
-    "Leave empty to reuse the current session model; must be paired with verifier model.",
-  blindVerifierModelLabel: "Independent verifier model",
+    "Leave empty to inherit the active session provider; requires verifier model when set.",
+  blindVerifierModelLabel: "Verifier model (default deepseek-flash)",
   blindVerifierModelHint:
-    "Leave empty to reuse the current session model; must be paired with verifier provider.",
+    "Defaults to deepseek-flash (falls back to the session model if unavailable); clear to always reuse the active session model.",
   handoffTargetCeilingTokensLabel: "Structured handoff ceiling (tokens)",
   handoffTargetCeilingTokensHint:
     "Target ceiling for large-window models (60000–1000000, default 600000; smaller windows use 0.80 ratio).",

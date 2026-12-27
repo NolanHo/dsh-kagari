@@ -261,6 +261,20 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
             <h3 className="kagari-settings-group-title">{t("groupGuards")}</h3>
             <div className="kagari-settings-card">
               <ToggleRow
+                field={state.fields.constitutionProactiveGoal}
+                label={t("constitutionProactiveGoalLabel")}
+                hint={t("constitutionProactiveGoalHint")}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(checked) => {
+                  props.setBoolean("constitutionProactiveGoal", checked);
+                }}
+                onReset={() => {
+                  props.resetField("constitutionProactiveGoal");
+                }}
+              />
+              <ToggleRow
                 field={state.fields.exitGuardEnabled}
                 label={t("exitGuardEnabledLabel")}
                 hint={t("exitGuardEnabledHint")}

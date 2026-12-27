@@ -38,6 +38,7 @@ test("Config schema validates defaults, marks only leaves volatile, and preserve
   });
 
   // Enclosing objects must NOT be volatile so SettingsForms.write() preserves sibling YAML keys.
+  assert.equal(VOLATILE_WRITE_SYMBOL in resolved.constitution, false);
   assert.equal(VOLATILE_WRITE_SYMBOL in resolved.exitGuard, false);
   assert.equal(VOLATILE_WRITE_SYMBOL in resolved.dirtyEditGuard, false);
   assert.equal(VOLATILE_WRITE_SYMBOL in resolved.blindVerifier, false);
@@ -46,6 +47,8 @@ test("Config schema validates defaults, marks only leaves volatile, and preserve
   assert.equal(VOLATILE_WRITE_SYMBOL in resolved.webSearch, false);
 
   // Every UI-editable leaf carries a volatile handle with expected defaults.
+  assert.equal(VOLATILE_WRITE_SYMBOL in resolved.constitution.proactiveGoal, true);
+  assert.equal(resolved.constitution.proactiveGoal.get(), false);
   assert.equal(VOLATILE_WRITE_SYMBOL in resolved.exitGuard.enabled, true);
   assert.equal(resolved.exitGuard.enabled.get(), true);
   assert.equal(resolved.exitGuard.guardJobs.get(), false);
@@ -59,7 +62,7 @@ test("Config schema validates defaults, marks only leaves volatile, and preserve
   assert.equal(resolved.blindVerifier.maxSteps.get(), 10);
   assert.equal(resolved.blindVerifier.maxReviews.get(), 2);
   assert.equal(resolved.blindVerifier.provider.get(), "");
-  assert.equal(resolved.blindVerifier.model.get(), "");
+  assert.equal(resolved.blindVerifier.model.get(), "deepseek-flash");
   assert.equal(resolved.handoff.targetCeilingTokens.get(), 600_000);
   assert.equal(resolved.handoff.unboundedOutput.get(), true);
   assert.equal(resolved.observationPack.enabled.get(), true);

@@ -36,6 +36,9 @@ const ASK_USER_DEFAULTS = {
 } as const;
 
 export interface KagariSettings {
+  readonly constitution?: {
+    readonly proactiveGoal?: boolean;
+  };
   readonly exitGuard?: {
     readonly enabled?: boolean;
     readonly guardJobs?: boolean;
@@ -71,6 +74,7 @@ export interface KagariSettings {
 }
 
 export type KagariFieldKey =
+  | "constitutionProactiveGoal"
   | "exitGuardEnabled"
   | "exitGuardGuardJobs"
   | "exitGuardMaxWaitMs"
@@ -121,6 +125,12 @@ interface StringFieldSpec {
 export type KagariFieldSpec = BooleanFieldSpec | NumberFieldSpec | StringFieldSpec;
 
 export const KAGARI_FIELDS: readonly KagariFieldSpec[] = [
+  {
+    key: "constitutionProactiveGoal",
+    kind: "boolean",
+    path: ["constitution", "proactiveGoal"],
+    defaultValue: false,
+  },
   {
     key: "exitGuardEnabled",
     kind: "boolean",
@@ -211,8 +221,8 @@ export const KAGARI_FIELDS: readonly KagariFieldSpec[] = [
     key: "blindVerifierModel",
     kind: "string",
     path: ["blindVerifier", "model"],
-    defaultValue: "",
-    unsetWhenEmpty: true,
+    defaultValue: "deepseek-flash",
+    unsetWhenEmpty: false,
   },
   {
     key: "handoffTargetCeilingTokens",
@@ -1064,7 +1074,7 @@ export class KagariSettingsController {
 
     const bvProvider = fields.blindVerifierProvider.text.trim();
     const bvModel = fields.blindVerifierModel.text.trim();
-    const providerModelError = (bvProvider === "") !== (bvModel === "");
+    const providerModelError = bvProvider !== "" && bvModel === "";
     if (providerModelError) anyInvalid = true;
 
     const kagariDirty = anyDirty;

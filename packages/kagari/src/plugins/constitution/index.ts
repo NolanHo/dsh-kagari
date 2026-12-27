@@ -22,8 +22,18 @@ export const name = "kagari-constitution";
 
 export const inject = ["systemPrompt"] as const;
 
+export interface ConstitutionConfig {
+  /**
+   * Encourage the model to proactively call `goal(set)` on multi-step tasks.
+   * Defaults to `false` so interactive sessions enter Goal mode only when the
+   * user explicitly invokes `/goal` or asks for unattended execution.
+   */
+  readonly proactiveGoal?: boolean;
+}
+
 export interface ConstitutionTextOptions {
   readonly availableSkills?: ReadonlySet<string>;
+  readonly proactiveGoal?: boolean;
 }
 
 interface PromptAssemblyContext {
@@ -61,7 +71,7 @@ interface WorkingDirectoryServiceLike {
  * @returns the assembled section body.
  */
 export function constitutionText(options: ConstitutionTextOptions = {}): string {
-  return renderConstitutionText(options.availableSkills);
+  return renderConstitutionText(options.availableSkills, options.proactiveGoal === true);
 }
 
 /** Read currently visible skill names for one assembly context, failing open. */
@@ -99,14 +109,15 @@ async function resolveAvailableSkills(
   }
 }
 
-export function apply(ctx: KagariContext): void {
+export function apply(ctx: KagariContext, config: ConstitutionConfig = {}): void {
+  const proactiveGoal = config.proactiveGoal === true;
   ctx.effect?.(
     () =>
       ctx.systemPrompt?.section({
         name: "kagari:constitution",
         order: SECTION_ORDER.constitution,
         text: (context: PromptAssemblyContext = {}) =>
-          isMnemonManagedAgent(context.agent) ? "" : constitutionText(),
+          isMnemonManagedAgent(context.agent) ? "" : constitutionText({ proactiveGoal }),
       }),
     "kagari-constitution.section()",
   );
@@ -142,7 +153,7 @@ export function apply(ctx: KagariContext): void {
           }
         }
 
-        const nextText = isInfraSidecar ? "" : constitutionText({ availableSkills });
+        const nextText = isInfraSidecar ? "" : constitutionText({ availableSkills, proactiveGoal });
         let changed = false;
         const sections: PromptSectionRecord[] = [];
         for (const section of result.sections) {

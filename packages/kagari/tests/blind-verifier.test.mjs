@@ -208,7 +208,7 @@ test("kagari-blind-verifier default triggerMode (goal-exit-or-code-changes) skip
   }
   assert.equal(streamCalls.length, 0);
 
-  // 2) Workspace edit even without goal(set) -> audited by default safety net using session model.
+  // 2) Workspace edit even without goal(set) -> audited by default safety net using deepseek-flash on session provider.
   for (const h of listeners.get("tools/post-execute") ?? []) {
     await h({ agent, name: "edit", arguments: { path: "a.ts" } }, { isError: false }, () => {});
   }
@@ -217,9 +217,62 @@ test("kagari-blind-verifier default triggerMode (goal-exit-or-code-changes) skip
   }
   assert.equal(streamCalls.length, 1);
   assert.equal(streamCalls[0].provider, "main-provider");
-  assert.equal(streamCalls[0].model, "main-model");
+  assert.equal(streamCalls[0].model, "deepseek-flash");
   assert.match(
     streamCalls[0].messages[0].content[0].text,
     /raw user requirements in `<SESSION_TURN_INDEX>` ALWAYS take precedence/,
   );
+});
+
+test("kagari-blind-verifier inherits session model when model is explicitly empty and falls back if deepseek-flash fails", async () => {
+  const listeners = new Map();
+  const streamCalls = [];
+  const ctx = {
+    logger: { warn() {} },
+    llm: {
+      async *stream(opts) {
+        streamCalls.push(opts);
+        if (opts.model === "deepseek-flash") {
+          throw new Error("model not found");
+        }
+        yield { type: "text-delta", text: "VERDICT: PASS\nFallback ok." };
+        yield { type: "finish", finish: { kind: "stop" } };
+      },
+    },
+    tools: { getAll: () => [] },
+    on(event, handler) {
+      const list = listeners.get(event) ?? [];
+      list.push(handler);
+      listeners.set(event, list);
+      return () => {};
+    },
+    effect(run) {
+      const cleanup = run();
+      return () => cleanup?.();
+    },
+  };
+
+  apply(ctx, {});
+  const agent = {
+    id: "sess-fallback",
+    options: { provider: "third-party", model: "custom-model" },
+    session: {
+      header: { cwd: process.cwd() },
+      snapshotEvents: () => [
+        { type: "user/message", data: { content: [{ type: "text", text: "Fix bug" }] } },
+      ],
+    },
+    steer() {},
+  };
+
+  for (const h of listeners.get("tools/post-execute") ?? []) {
+    await h({ agent, name: "write", arguments: { path: "b.ts" } }, { isError: false }, () => {});
+  }
+  for (const h of listeners.get("agent/turn-stopping") ?? []) {
+    await h({ agent });
+  }
+  assert.equal(streamCalls.length, 2);
+  assert.equal(streamCalls[0].model, "deepseek-flash");
+  assert.equal(streamCalls[1].provider, "third-party");
+  assert.equal(streamCalls[1].model, "custom-model");
 });

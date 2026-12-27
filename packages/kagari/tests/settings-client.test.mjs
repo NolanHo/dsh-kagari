@@ -108,7 +108,7 @@ function createFakeConfigForm(initial) {
         maxSteps: 10,
         maxReviews: 2,
         provider: "",
-        model: "",
+        model: "deepseek-flash",
       },
       handoff: { targetCeilingTokens: 600_000, unboundedOutput: true },
       observationPack: { enabled: true, thresholdBytes: 24_576, fullSends: 6 },
@@ -192,13 +192,13 @@ test("KagariSettingsController stages nested ops, unsets blank optional strings,
   assert.equal(controller.getSnapshot().dirty, false);
   assert.equal(controller.getSnapshot().canSave, false);
 
-  // Half-empty blindVerifier provider/model fails paired validation.
-  controller.setText("blindVerifierProvider", "");
+  // Specifying provider without model fails validation, while model without provider is allowed.
+  controller.setText("blindVerifierModel", "");
   assert.equal(controller.getSnapshot().providerModelError, true);
   assert.equal(controller.getSnapshot().canSave, false);
 
-  // Clearing both stages unset ops (inherits session model).
-  controller.setText("blindVerifierModel", "");
+  // Clearing provider as well allows saving (empty model = inherit session model).
+  controller.setText("blindVerifierProvider", "");
   assert.equal(controller.getSnapshot().providerModelError, false);
   assert.equal(controller.getSnapshot().canSave, true);
 
@@ -220,7 +220,7 @@ test("KagariSettingsController stages nested ops, unsets blank optional strings,
     { op: "set", path: ["exitGuard", "guardJobs"], value: true },
     { op: "set", path: ["blindVerifier", "maxSteps"], value: 12 },
     { op: "unset", path: ["blindVerifier", "provider"] },
-    { op: "unset", path: ["blindVerifier", "model"] },
+    { op: "set", path: ["blindVerifier", "model"], value: "" },
     { op: "set", path: ["observationPack", "thresholdBytes"], value: 32768 },
   ]);
   assert.equal(controller.getSnapshot().feedback, "saved");

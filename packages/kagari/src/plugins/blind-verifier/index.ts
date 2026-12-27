@@ -52,6 +52,7 @@ export const NOTICE_SOURCE_KIND = "kagari-blind-verifier";
 export const DEFAULT_MAX_STEPS = 10;
 export const DEFAULT_MAX_REVIEWS = 2;
 export const DEFAULT_TIMEOUT_MS = 360_000;
+export const DEFAULT_VERIFIER_MODEL = "deepseek-flash";
 
 export type BlindVerifierTriggerMode =
   | "goal-exit"
@@ -82,7 +83,11 @@ export interface BlindVerifierConfig {
   readonly timeoutMs?: number;
   /** Optional independent provider override (empty = inherit current session provider). */
   readonly provider?: string;
-  /** Optional independent model override (empty = inherit current session model). */
+  /**
+   * Verifier model id (defaults to `"deepseek-flash"` on the active session
+   * provider, falling back to the session model if unavailable; set to `""` to
+   * always reuse the active session model).
+   */
   readonly model?: string;
 }
 
@@ -145,6 +150,7 @@ interface AuditGenerateOptions {
 
 interface LlmServiceLike {
   stream(options: AuditGenerateOptions): AsyncIterable<unknown>;
+  resolveModelInfo?(provider: string, model: string): Promise<unknown>;
 }
 
 const MUTATING_TOOLS: ReadonlySet<string> = new Set([
@@ -434,15 +440,20 @@ function isSubagent(agent: AgentLike): boolean {
   return false;
 }
 
-function resolveSessionRoute(
+interface ResolvedVerifierRoute {
+  readonly provider: string;
+  readonly model: string;
+  readonly fallback?: { readonly provider: string; readonly model: string };
+}
+
+async function resolveSessionRoute(
   agent: AgentLike,
   config: BlindVerifierConfig,
-): { readonly provider: string; readonly model: string } | undefined {
+  llm: LlmServiceLike,
+): Promise<ResolvedVerifierRoute | undefined> {
   const cfgProvider = typeof config.provider === "string" ? config.provider.trim() : "";
-  const cfgModel = typeof config.model === "string" ? config.model.trim() : "";
-  if (cfgProvider !== "" && cfgModel !== "") {
-    return { provider: cfgProvider, model: cfgModel };
-  }
+  const cfgModel = config.model === undefined ? DEFAULT_VERIFIER_MODEL : config.model.trim();
+
   const sessionReqHeader = (
     agent.session as unknown as {
       requestHeader?(): {
@@ -450,27 +461,54 @@ function resolveSessionRoute(
       };
     }
   )?.requestHeader?.();
-  if (
+  const sessionProvider =
     typeof sessionReqHeader?.config?.provider === "string" &&
-    sessionReqHeader.config.provider !== "" &&
-    typeof sessionReqHeader?.config?.model === "string" &&
-    sessionReqHeader.config.model !== ""
-  ) {
+    sessionReqHeader.config.provider !== ""
+      ? sessionReqHeader.config.provider
+      : typeof agent.options?.provider === "string" && agent.options.provider !== ""
+        ? agent.options.provider
+        : "";
+  const sessionModel =
+    typeof sessionReqHeader?.config?.model === "string" && sessionReqHeader.config.model !== ""
+      ? sessionReqHeader.config.model
+      : typeof agent.options?.model === "string" && agent.options.model !== ""
+        ? agent.options.model
+        : "";
+  const sessionRoute =
+    sessionProvider !== "" && sessionModel !== ""
+      ? { provider: sessionProvider, model: sessionModel }
+      : undefined;
+
+  if (cfgProvider !== "" && cfgModel !== "") {
+    return { provider: cfgProvider, model: cfgModel };
+  }
+  if (cfgModel !== "" && sessionProvider !== "") {
+    if (typeof llm.resolveModelInfo === "function") {
+      try {
+        const info = await llm.resolveModelInfo(sessionProvider, cfgModel);
+        if (info !== undefined && info !== null) {
+          return {
+            provider: sessionProvider,
+            model: cfgModel,
+            ...(sessionRoute !== undefined && sessionModel !== cfgModel
+              ? { fallback: sessionRoute }
+              : {}),
+          };
+        }
+      } catch {
+        // Model unavailable on active provider; fall back to session model below.
+      }
+      if (sessionRoute !== undefined) return sessionRoute;
+    }
     return {
-      provider: sessionReqHeader.config.provider,
-      model: sessionReqHeader.config.model,
+      provider: sessionProvider,
+      model: cfgModel,
+      ...(sessionRoute !== undefined && sessionModel !== cfgModel
+        ? { fallback: sessionRoute }
+        : {}),
     };
   }
-  const opts = agent.options;
-  if (
-    typeof opts?.provider === "string" &&
-    opts.provider !== "" &&
-    typeof opts?.model === "string" &&
-    opts.model !== ""
-  ) {
-    return { provider: opts.provider, model: opts.model };
-  }
-  return undefined;
+  return sessionRoute;
 }
 
 function buildRejectNotice(
@@ -540,8 +578,11 @@ export function apply(ctx: KagariContext, config: BlindVerifierConfig = {}): voi
     if (llm === undefined || typeof llm.stream !== "function") {
       return { passed: true, detail: "" };
     }
-    const route = resolveSessionRoute(agent, config);
+    const route = await resolveSessionRoute(agent, config, llm);
     if (route === undefined) return { passed: true, detail: "" };
+    let activeProvider = route.provider;
+    let activeModel = route.model;
+    let fallbackRoute = route.fallback;
 
     const cwd = agent.session?.header?.cwd ?? process.cwd();
     const events = agent.session?.snapshotEvents?.() ?? [];
@@ -629,16 +670,38 @@ export function apply(ctx: KagariContext, config: BlindVerifierConfig = {}): voi
           });
         }
 
-        const assembler = new BlockAssembler();
-        const streamOpts: AuditGenerateOptions = {
-          provider: route.provider,
-          model: route.model,
-          messages: [...messages],
-          ...(finalVerdictOnly ? {} : { tools: toolSchemas }),
-          signal: controller.signal,
+        let assembler = new BlockAssembler();
+        const runStream = async (provider: string, model: string): Promise<BlockAssembler> => {
+          const nextAssembler = new BlockAssembler();
+          const streamOpts: AuditGenerateOptions = {
+            provider,
+            model,
+            messages: [...messages],
+            ...(finalVerdictOnly ? {} : { tools: toolSchemas }),
+            signal: controller.signal,
+          };
+          for await (const chunk of llm.stream(streamOpts)) {
+            nextAssembler.push(chunk as never);
+          }
+          return nextAssembler;
         };
-        for await (const chunk of llm.stream(streamOpts)) {
-          assembler.push(chunk as never);
+        try {
+          assembler = await runStream(activeProvider, activeModel);
+          if (assembler.finish.kind === "error" && step === 0 && fallbackRoute !== undefined) {
+            activeProvider = fallbackRoute.provider;
+            activeModel = fallbackRoute.model;
+            fallbackRoute = undefined;
+            assembler = await runStream(activeProvider, activeModel);
+          }
+        } catch (firstErr) {
+          if (step === 0 && fallbackRoute !== undefined && !controller.signal.aborted) {
+            activeProvider = fallbackRoute.provider;
+            activeModel = fallbackRoute.model;
+            fallbackRoute = undefined;
+            assembler = await runStream(activeProvider, activeModel);
+          } else {
+            throw firstErr;
+          }
         }
         if (assembler.finish.kind === "error" || assembler.finish.kind === "aborted") {
           return { passed: true, detail: "" };

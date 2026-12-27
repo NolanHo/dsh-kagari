@@ -30,6 +30,7 @@ export interface KagariDeploymentConfig {
     readonly prefix?: string;
     readonly appendPrefix?: string;
   };
+  readonly constitution?: Record<string, unknown>;
   readonly admission?: Record<string, unknown>;
   readonly exitGuard?: Record<string, unknown>;
   readonly dirtyEditGuard?: Record<string, unknown>;
@@ -44,6 +45,7 @@ export interface KagariDeploymentConfig {
 
 /** Direct shallow-merge deployment override keys mapped to their preset plugin row `id`. */
 const SHALLOW_ROW_OVERRIDES: Readonly<Record<string, keyof KagariDeploymentConfig>> = {
+  "kagari-constitution": "constitution",
   "kagari-admission": "admission",
   "kagari-exit-guard": "exitGuard",
   "kagari-dirty-edit-guard": "dirtyEditGuard",

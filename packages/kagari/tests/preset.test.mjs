@@ -44,9 +44,15 @@ test("loads the kagari preset definition with official primitives and ablation-p
   assert.equal(findRow(preset.plugins, "present")?.name, "@deepseek-ai/dsh-tool-present");
 
   // Ablation-proven structural guards & handoff stack.
+  assert.equal(findRow(preset.plugins, "kagari-constitution")?.config.proactiveGoal, false);
   assert.equal(findRow(preset.plugins, "kagari-exit-guard")?.config.guardJobs, false);
   assert.equal(findRow(preset.plugins, "kagari-dirty-edit-guard")?.config.enabled, true);
   assert.equal(findRow(preset.plugins, "kagari-blind-verifier")?.config.enabled, true);
+  assert.equal(
+    findRow(preset.plugins, "kagari-blind-verifier")?.config.triggerMode,
+    "goal-exit-or-code-changes",
+  );
+  assert.equal(findRow(preset.plugins, "kagari-blind-verifier")?.config.model, "deepseek-flash");
   assert.equal(findRow(preset.plugins, "kagari-blind-verifier")?.config.auditTextOnlyTurns, false);
   assert.equal(findRow(preset.plugins, "kagari-handoff")?.config.targetCeilingTokens, 600000);
   assert.equal(findRow(preset.plugins, "kagari-handoff")?.config.unboundedOutput, true);

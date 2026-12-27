@@ -63,7 +63,8 @@ test("contains required operating principles without retired tool references", (
   const text = constitutionText();
   assert.match(text, /Host-enforced policy/);
   assert.match(text, /passing linter is not runtime behavior/);
-  assert.match(text, /proactively call `goal` \(`set`\)/);
+  assert.doesNotMatch(text, /proactively call `goal` \(`set`\)/);
+  assert.match(constitutionText({ proactiveGoal: true }), /proactively call `goal` \(`set`\)/);
   assert.doesNotMatch(text, /`code_structure`/);
   assert.doesNotMatch(text, /`tool_search`/);
   assert.doesNotMatch(text, /`edit_and_run`/);

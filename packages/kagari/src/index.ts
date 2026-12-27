@@ -18,6 +18,9 @@ export const inject = ["agentPresets"] as const;
  * `spawn.modelHarnessDefaults`, and `!!js` expressions) untouched.
  */
 export const Config = Schema.object({
+  constitution: Schema.object({
+    proactiveGoal: Schema.boolean().default(false).volatile(),
+  }),
   exitGuard: Schema.object({
     enabled: Schema.boolean().default(true).volatile(),
     guardJobs: Schema.boolean().default(false).volatile(),
@@ -37,7 +40,7 @@ export const Config = Schema.object({
     maxSteps: Schema.number().min(1).max(20).step(1).default(10).volatile(),
     maxReviews: Schema.number().min(0).max(5).step(1).default(2).volatile(),
     provider: Schema.string().default("").volatile(),
-    model: Schema.string().default("").volatile(),
+    model: Schema.string().default("deepseek-flash").volatile(),
   }),
   handoff: Schema.object({
     targetCeilingTokens: Schema.number()

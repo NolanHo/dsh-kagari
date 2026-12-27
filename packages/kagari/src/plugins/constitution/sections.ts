@@ -65,7 +65,6 @@ export const SECTIONS: readonly string[] = [
     "- Fix the source, not the symptom: trace the violated assumption; never add a masking workaround.",
     "- Break debug spirals: after three consecutive failed edits on the same error, stop editing, name the suspect assumption, and diagnose or consult a fresh subagent.",
     "- Change files with dedicated editing tools (`edit`, `apply_patch`, `write`), never opaque shell read-modify-write scripts; locate targets via `grep`, `glob`, or bounded reads.",
-    "- For trivial lookups or plain conversational Q&A, answer directly without setting a goal; for multi-step engineering, coding, or build/test tasks, proactively call `goal` (`set`) upfront and `goal` (`complete`) only after observed verification passes.",
   ].join("\n"),
 
   [
@@ -137,6 +136,24 @@ export function renderRoutingSection(availableSkills: ReadonlySet<string> | unde
   ].join("\n");
 }
 
-export function renderConstitutionText(availableSkills?: ReadonlySet<string>): string {
-  return [...SECTIONS, renderRoutingSection(availableSkills)].join("\n\n");
+/**
+ * Optional opt-in guidance encouraging the model to proactively call `goal(set)`
+ * on multi-step coding tasks. Disabled by default in interactive daily use so
+ * normal sessions do not unexpectedly arm 1024-round autonomous goals.
+ */
+export const PROACTIVE_GOAL_BULLET =
+  "- For trivial lookups or plain conversational Q&A, answer directly without setting a goal; for multi-step engineering, coding, or build/test tasks, proactively call `goal` (`set`) upfront and `goal` (`complete`) only after observed verification passes.";
+
+export function renderConstitutionText(
+  availableSkills?: ReadonlySet<string>,
+  proactiveGoal = false,
+): string {
+  const sections = proactiveGoal
+    ? SECTIONS.map((section) =>
+        section.startsWith("## Before you act\n")
+          ? `${section}\n${PROACTIVE_GOAL_BULLET}`
+          : section,
+      )
+    : SECTIONS;
+  return [...sections, renderRoutingSection(availableSkills)].join("\n\n");
 }
