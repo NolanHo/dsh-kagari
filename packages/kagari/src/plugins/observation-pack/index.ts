@@ -396,22 +396,22 @@ export function apply(ctx: KagariContext, config: ObservationPackConfig = {}): v
               properties: {
                 id: { type: "string" },
                 offset: { type: "integer" },
-                nextOffset: { type: ["integer", "null"] },
+                nextOffset: { type: "integer" },
                 totalBytes: { type: "integer" },
                 text: { type: "string" },
               },
-              required: ["id", "offset", "nextOffset", "totalBytes", "text"],
+              required: ["id", "offset", "totalBytes", "text"],
             },
             render: (_args, value) => {
               const v = value as {
                 readonly id: string;
                 readonly offset: number;
-                readonly nextOffset: number | null;
+                readonly nextOffset?: number | null;
                 readonly totalBytes: number;
                 readonly text: string;
               };
               const footer =
-                v.nextOffset !== null
+                typeof v.nextOffset === "number"
                   ? `\n[obs_recall id=${v.id} offset=${v.offset}..${v.nextOffset}/${v.totalBytes}; pass offset=${v.nextOffset} for more]`
                   : `\n[obs_recall id=${v.id} EOF (${v.totalBytes} bytes total)]`;
               return [{ type: "text", text: `${v.text}${footer}` }];
@@ -422,7 +422,14 @@ export function apply(ctx: KagariContext, config: ObservationPackConfig = {}): v
             const id = typeof args.id === "string" ? args.id : "";
             const offset = typeof args.offset === "number" ? args.offset : 0;
             const limit = typeof args.limit === "number" ? args.limit : DEFAULT_RECALL_LIMIT_BYTES;
-            return store.recall(id, offset, limit);
+            const slice = store.recall(id, offset, limit);
+            return {
+              id: slice.id,
+              offset: slice.offset,
+              ...(slice.nextOffset === null ? {} : { nextOffset: slice.nextOffset }),
+              totalBytes: slice.totalBytes,
+              text: slice.text,
+            };
           },
         }),
       );
