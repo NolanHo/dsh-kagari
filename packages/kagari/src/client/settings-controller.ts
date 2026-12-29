@@ -60,6 +60,8 @@ export interface KagariSettings {
   };
   readonly handoff?: {
     readonly targetCeilingTokens?: number;
+    readonly retainRecentTokens?: number;
+    readonly cachePriority?: boolean;
     readonly unboundedOutput?: boolean;
   };
   readonly observationPack?: {
@@ -89,6 +91,8 @@ export type KagariFieldKey =
   | "blindVerifierProvider"
   | "blindVerifierModel"
   | "handoffTargetCeilingTokens"
+  | "handoffRetainRecentTokens"
+  | "handoffCachePriority"
   | "handoffUnboundedOutput"
   | "observationPackEnabled"
   | "observationPackThresholdBytes"
@@ -232,6 +236,21 @@ export const KAGARI_FIELDS: readonly KagariFieldSpec[] = [
     min: 60_000,
     max: 1_000_000,
     step: 10_000,
+  },
+  {
+    key: "handoffRetainRecentTokens",
+    kind: "number",
+    path: ["handoff", "retainRecentTokens"],
+    defaultValue: 160_000,
+    min: 0,
+    max: 300_000,
+    step: 10_000,
+  },
+  {
+    key: "handoffCachePriority",
+    kind: "boolean",
+    path: ["handoff", "cachePriority"],
+    defaultValue: true,
   },
   {
     key: "handoffUnboundedOutput",

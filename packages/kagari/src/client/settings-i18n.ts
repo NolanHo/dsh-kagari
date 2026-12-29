@@ -104,6 +104,12 @@ const zh = {
   handoffTargetCeilingTokensLabel: "结构化交接上限（tokens）",
   handoffTargetCeilingTokensHint:
     "大窗口模型的目标交接阈值（60000–1000000，默认 600000；更小窗口自动按 0.80 比例触发）。",
+  handoffRetainRecentTokensLabel: "交接保留近期原文尾窗（tokens）",
+  handoffRetainRecentTokensHint:
+    "交接时原样保留的最近对话尾窗预算（0–300000，步进 10000，默认 160000；小窗口自动安全钳位，0 表示不保留尾窗）。",
+  handoffCachePriorityLabel: "交接复用温 KV-Cache 前缀",
+  handoffCachePriorityHint:
+    "默认开启：交接调用复放完整旧前缀与工具定义以复用前缀缓存，若模型误出工具调用自动回退无工具重试。",
   handoffUnboundedOutputLabel: "交接输出不设 token 截断上限",
   handoffUnboundedOutputHint: "默认开启：不强制注入人工 maxTokens，防止推理模型交接截断回退。",
   observationPackEnabledLabel: "启用无损延迟归档（ObservationPack）",
@@ -236,6 +242,12 @@ const en = {
   handoffTargetCeilingTokensLabel: "Structured handoff ceiling (tokens)",
   handoffTargetCeilingTokensHint:
     "Target ceiling for large-window models (60000–1000000, default 600000; smaller windows use 0.80 ratio).",
+  handoffRetainRecentTokensLabel: "Retained recent tail budget (tokens)",
+  handoffRetainRecentTokensHint:
+    "Verbatim recent conversation tail kept after each handoff (0–300000, step 10000, default 160000; clamped safely on smaller windows, 0 disables).",
+  handoffCachePriorityLabel: "Warm KV-cache prefix replay for handoff",
+  handoffCachePriorityHint:
+    "On by default: replay the older prefix and active tool schemas for KV-cache reuse, falling back automatically without tools if the model emits tool calls.",
   handoffUnboundedOutputLabel: "Unbounded handoff output",
   handoffUnboundedOutputHint:
     "On by default: omit artificial maxTokens caps so reasoning models do not truncate handoff briefs.",

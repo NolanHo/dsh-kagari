@@ -194,6 +194,8 @@
       name: ./plugins/handoff/index.js
       config:
         targetCeilingTokens: 600000
+        retainRecentTokens: 160000
+        cachePriority: true
         unboundedOutput: true
 
     - id: command-compact

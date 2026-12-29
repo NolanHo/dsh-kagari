@@ -64,6 +64,8 @@ test("Config schema validates defaults, marks only leaves volatile, and preserve
   assert.equal(resolved.blindVerifier.provider.get(), "");
   assert.equal(resolved.blindVerifier.model.get(), "deepseek-flash");
   assert.equal(resolved.handoff.targetCeilingTokens.get(), 600_000);
+  assert.equal(resolved.handoff.retainRecentTokens.get(), 160_000);
+  assert.equal(resolved.handoff.cachePriority.get(), true);
   assert.equal(resolved.handoff.unboundedOutput.get(), true);
   assert.equal(resolved.observationPack.enabled.get(), true);
   assert.equal(resolved.observationPack.thresholdBytes.get(), 24_576);
@@ -92,7 +94,12 @@ test("Config schema enforces numeric min, max, and step bounds", () => {
     exitGuard: { guardJobs: true, maxWaitMs: 600_000 },
     dirtyEditGuard: { maxNudges: 3 },
     blindVerifier: { triggerMode: "code-changes", maxSteps: 12, provider: "p", model: "m" },
-    handoff: { targetCeilingTokens: 500_000, unboundedOutput: false },
+    handoff: {
+      targetCeilingTokens: 500_000,
+      retainRecentTokens: 120_000,
+      cachePriority: false,
+      unboundedOutput: false,
+    },
     observationPack: { thresholdBytes: 32_768, fullSends: 8 },
     webSearch: { maxResults: 20, timeoutMs: 90_000 },
   });

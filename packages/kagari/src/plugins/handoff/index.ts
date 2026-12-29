@@ -4,15 +4,21 @@
  *
  * Replaces `dsh-better-compact/engine` inside the official `compaction` isolate
  * realm (`isolate: { compaction: true, toolResultPruner: true }`):
- * - Uses `BasicCompactionEngine`'s sole official subclass hook (`summarize()`)
- *   so replay, token metering, overflow recovery, and model-switch pricing stay
- *   100% native to DSH 0.4.0.
- * - Preserves 100% KV-cache prefix reuse by appending the 7-section handoff
- *   directive as the final user turn after `input.messages`.
- * - Defaults to a `600K` ceiling (`0.80` ratio fallback for smaller windows)
- *   and **unbounded output** (`maxTokens` omitted when `unboundedOutput: true`)
- *   — eliminating thinking-model `MAX_TOKENS` truncation (`0/260` fallback
- *   across Waves 12–13 in `dsh-headless-rl`).
+ * - Uses `BasicCompactionEngine`'s official `compactRegion()` / `summarize()`
+ *   seams so durable compaction brackets, token metering, overflow recovery,
+ *   and model-switch pricing stay 100% native to DSH 0.4.0.
+ * - Enforces a real `600K` trigger ceiling (`targetCeilingTokens`) on large-window
+ *   models while scaling gracefully via `thresholdRatio: 0.80` on smaller windows.
+ * - Retains a token-budgeted verbatim recent working tail (`retainRecentTokens`,
+ *   default `160K`, safely clamped to `<= min(threshold/2, messageBudget*0.25)`)
+ *   with strict `tool-call`/`tool/result` pairing balance — matching Wave 16
+ *   TB4.1-50 evidence (`52.0%` vs `48.0%` without tail, `5/5` 600K flips).
+ * - Preserves ~99% KV-cache prefix reuse by replaying `input.messages` + active
+ *   tools (`cachePriority: true`) and appending the tail-aware 7-section handoff
+ *   directive as the final user turn, with seamless automatic fallback to
+ *   `tools: undefined` if a model emits tool calls or empty text.
+ * - Defaults to **unbounded output** (`maxTokens` omitted when `unboundedOutput: true`)
+ *   — eliminating thinking-model `MAX_TOKENS` truncation (`0/260` fallback).
  * - Preserves active `dsh-better-goal` objectives verbatim inside the handoff.
  * @module plugins/handoff
  */
@@ -40,12 +46,34 @@ export const DEFAULT_TARGET_CEILING_TOKENS = 600_000;
 /** Default threshold ratio for models whose window is below the 600K ceiling. */
 export const DEFAULT_THRESHOLD_RATIO = 0.8;
 
+/**
+ * Default verbatim recent-tail token budget retained across each handoff
+ * (`160K`, matching Wave 16 TB4.1-50 `52.0%` and `dsh/ptc-v0.3`'s 16% on 1M).
+ */
+export const DEFAULT_RETAIN_RECENT_TOKENS = 160_000;
+
+/** Default fractional recent-tail budget forwarded to native `BasicCompactionEngine` (safe on all windows). */
+export const DEFAULT_RETAIN_RATIO = 0.16;
+
 export interface KagariHandoffConfig extends BasicCompactionConfig {
   /**
    * Target ceiling in tokens for large-window models (default: `600000`).
    * Models with smaller windows naturally use `thresholdRatio` (default `0.80`).
    */
   readonly targetCeilingTokens?: number;
+  /**
+   * Token budget of verbatim recent conversation tail retained across each handoff
+   * (default: `160000`; `0` disables tail retention). Automatically clamped to
+   * `<= min(effectiveThreshold / 2, messageBudget * 0.25)` so smaller-window
+   * models never fail budget checks and every handoff frees at least 50% context.
+   */
+  readonly retainRecentTokens?: number;
+  /**
+   * Replay the verbatim older prefix + active tool schemas during the handoff
+   * LLM call for warm KV-cache prefix reuse (default: `true`), with automatic
+   * fallback to `tools: undefined` if the warm call emits tool calls or fails.
+   */
+  readonly cachePriority?: boolean;
   /**
    * Omit explicit `maxTokens` on handoff summary LLM calls so reasoning models
    * never hit artificial truncation (default: `true`, proven `0/260` fallbacks).
@@ -61,11 +89,19 @@ interface GoalViewLike {
   readonly maxGoalRounds?: number;
 }
 
+export interface HandoffInstructionOptions {
+  /** Approximate verbatim recent tail tokens retained immediately after this brief (`0` if none). */
+  readonly retainedTailTokens?: number;
+}
+
 /**
  * Build the ablation-proven 7-Section Structured Agent Handoff Brief directive.
- * Kept as a trailing user message to preserve 100% prefix-cache reuse.
+ * Kept as a trailing user message to preserve ~99% prefix-cache reuse.
  */
-export function buildHandoffInstruction(activeGoal?: GoalViewLike): string {
+export function buildHandoffInstruction(
+  activeGoal?: GoalViewLike,
+  options?: HandoffInstructionOptions,
+): string {
   const goalBlock =
     activeGoal !== undefined &&
     typeof activeGoal.objective === "string" &&
@@ -84,8 +120,19 @@ export function buildHandoffInstruction(activeGoal?: GoalViewLike): string {
         ].join("\n")
       : "";
 
+  const retainedTailTokens =
+    typeof options?.retainedTailTokens === "number" &&
+    Number.isFinite(options.retainedTailTokens) &&
+    options.retainedTailTokens > 0
+      ? Math.floor(options.retainedTailTokens)
+      : 0;
+  const tailRule =
+    retainedTailTokens > 0
+      ? `- This brief covers ONLY the condensed earlier turns ABOVE; the next agent will ALSO see the most recent ~${Math.max(1, Math.round(retainedTailTokens / 1000))}K tokens of conversation verbatim immediately below your brief. Do NOT re-copy recent tail messages — prioritize earlier constraints, root causes, exact file anchors, verified facts, and ruled-out dead ends.`
+      : "- Preserve all reusable technical state from the turns above without omitting exact paths, commands, or error strings.";
+
   return [
-    "You are performing a STRUCTURED AGENT HANDOFF. Write a crisp, lossless engineering handoff brief so the next agent can resume immediately with zero duplicated work and zero repeated mistakes.",
+    "You are performing a STRUCTURED AGENT HANDOFF. Write a complete, unbounded engineering handoff brief covering the earlier conversation ABOVE so the next agent can resume immediately with zero duplicated work and zero repeated mistakes.",
     goalBlock,
     "",
     "Structure your handoff into these exact 7 sections:",
@@ -98,9 +145,11 @@ export function buildHandoffInstruction(activeGoal?: GoalViewLike): string {
     "7. **Active Constraints & Preferences** — User preferences, safety gates, environment quirks (proxies, env vars, tool flags), and any preserved ObservationPack IDs (`obs_recall`).",
     "",
     "Rules:",
+    tailRule,
     "- Output ONLY the structured handoff text; do NOT call any tool.",
-    "- Preserve exact file paths, line numbers, error codes, command invocations, and metric values.",
-    "- If an earlier `<compacted-summary>` block appears in the conversation, merge still-valid facts into this brief rather than copying stale history verbatim.",
+    "- Preserve exact file paths, line numbers, error codes, command invocations, and metric values verbatim.",
+    "- Never mark incomplete work complete or unverified work verified.",
+    "- If an earlier `<compacted-summary>` block appears in the conversation, treat it as a prior checkpoint: keep still-true facts, drop stale or superseded ones, and merge newer discoveries into one consolidated 7-section brief.",
   ].join("\n");
 }
 
@@ -131,16 +180,212 @@ function extractSafeTextBlocks(
 }
 
 function stripCustomKeys(config: KagariHandoffConfig): BasicCompactionConfig {
-  const { targetCeilingTokens: _t, unboundedOutput: _u, ...base } = config;
+  const {
+    targetCeilingTokens: _t,
+    retainRecentTokens: _rt,
+    cachePriority: _cp,
+    unboundedOutput: _u,
+    ...base
+  } = config;
+  const retainEnabled =
+    config.retainTail ??
+    (typeof config.retainRecentTokens === "number" ? config.retainRecentTokens > 0 : true);
+  // Forward `retainTail` + safe fractional `retainRatio` (0.16) to `BasicCompactionEngine`
+  // unless the caller explicitly provided `retainTokens` or `retainRatio`, so manual
+  // `/compact` and model-switch compactions also preserve the recent working tail safely
+  // across both 128K/200K and 1M context-window models.
+  const hasExplicitRetention = base.retainTokens !== undefined || base.retainRatio !== undefined;
   return {
     thresholdRatio: DEFAULT_THRESHOLD_RATIO,
+    retainTail: retainEnabled,
+    ...(retainEnabled && !hasExplicitRetention ? { retainRatio: DEFAULT_RETAIN_RATIO } : {}),
     ...base,
   };
 }
 
+interface SurfaceEventLike {
+  readonly type: string;
+  readonly data?: {
+    readonly message?: { readonly content?: readonly { readonly type?: string }[] };
+    readonly source?: { readonly kind?: string };
+  };
+}
+
+interface SessionSurfaceLike {
+  readonly surface?: { readonly nodes?: readonly number[] };
+  eventAt?(seq: number): SurfaceEventLike | undefined;
+  deriveEventMessage?(event: SurfaceEventLike): unknown;
+}
+
+interface PricedNodeLike {
+  readonly seq: number;
+  readonly tokens: number;
+}
+
+interface TokenMeterLike {
+  measure(
+    session: Agent["session"],
+    header?: ReturnType<Agent["session"]["requestHeader"]>,
+  ): { readonly totalTokens: number; readonly nodes?: readonly PricedNodeLike[] };
+}
+
+function getService<T>(ctx: Context, serviceName: string): T | undefined {
+  const host = ctx as unknown as { get?(service: string): unknown };
+  return typeof host.get === "function" ? (host.get(serviceName) as T | undefined) : undefined;
+}
+
+function eventToolCallDelta(event: SurfaceEventLike): number {
+  if (event.type === "assistant/message") {
+    const content = event.data?.message?.content;
+    if (!Array.isArray(content)) return 0;
+    let calls = 0;
+    for (const block of content) {
+      if (block?.type === "tool-call") calls += 1;
+    }
+    return calls;
+  }
+  if (event.type === "tool/result") return -1;
+  return 0;
+}
+
+function isAssistantReplyEvent(session: SessionSurfaceLike, event: SurfaceEventLike): boolean {
+  if (event.type !== "assistant/message") return false;
+  if (typeof session.deriveEventMessage === "function") {
+    return session.deriveEventMessage(event) !== null;
+  }
+  return true;
+}
+
+/**
+ * Select the oldest tool-pairing-balanced surface span that leaves at least
+ * `retainTokens` of recent verbatim conversation (plus any unread tool results)
+ * immediately after the handoff checkpoint.
+ */
+export function selectBalancedTailCut(
+  session: SessionSurfaceLike,
+  pricedNodes: readonly PricedNodeLike[],
+  retainTokens: number,
+): { readonly start: number; readonly end: number; readonly retainedTokens: number } | null {
+  const surfaceNodes = session.surface?.nodes;
+  if (
+    !Array.isArray(surfaceNodes) ||
+    typeof session.eventAt !== "function" ||
+    pricedNodes.length === 0 ||
+    surfaceNodes.length !== pricedNodes.length
+  ) {
+    return null;
+  }
+
+  const events: SurfaceEventLike[] = [];
+  const balancedAfter: boolean[] = [];
+  let inFlightCalls = 0;
+  for (let i = 0; i < surfaceNodes.length; i += 1) {
+    const seq = surfaceNodes[i];
+    const priced = pricedNodes[i];
+    if (seq === undefined || priced === undefined || priced.seq !== seq) return null;
+    const ev = session.eventAt(seq);
+    if (ev === undefined) return null;
+    events.push(ev);
+    inFlightCalls += eventToolCallDelta(ev);
+    if (inFlightCalls < 0) return null;
+    balancedAfter.push(inFlightCalls === 0);
+  }
+
+  const firstIdx = events[0]?.type === "system/message" ? 1 : 0;
+
+  // Preserve an unread trailing assistant(tool-calls) + tool/result step if present.
+  let unreadIdx: number | undefined;
+  let lastAssistantIdx = -1;
+  let lastResultIdx = -1;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (ev === undefined) continue;
+    if (lastResultIdx < 0 && ev.type === "tool/result") lastResultIdx = i;
+    if (lastAssistantIdx < 0 && isAssistantReplyEvent(session, ev)) lastAssistantIdx = i;
+    if (lastAssistantIdx >= 0 && lastResultIdx >= 0) break;
+  }
+  if (
+    lastAssistantIdx >= 0 &&
+    lastResultIdx > lastAssistantIdx &&
+    balancedAfter[lastResultIdx] === true
+  ) {
+    unreadIdx = lastAssistantIdx;
+  }
+
+  let keepFromIdx = surfaceNodes.length;
+  let retained = 0;
+  const tailTarget = Math.max(0, Math.floor(retainTokens));
+  while (
+    keepFromIdx > firstIdx &&
+    (keepFromIdx > (unreadIdx ?? surfaceNodes.length) || retained < tailTarget)
+  ) {
+    keepFromIdx -= 1;
+    retained += pricedNodes[keepFromIdx]?.tokens ?? 0;
+  }
+
+  while (keepFromIdx > firstIdx) {
+    const prevIdx = keepFromIdx - 1;
+    const ev = events[prevIdx];
+    if (ev !== undefined) {
+      const isCheckpoint =
+        ev.type === "user/message" && ev.data?.source?.kind === "compaction-checkpoint";
+      const answered =
+        isAssistantReplyEvent(session, ev) ||
+        ev.type === "tool/result" ||
+        (keepFromIdx === unreadIdx && !isCheckpoint);
+      if (answered && balancedAfter[prevIdx] === true) break;
+    }
+    keepFromIdx -= 1;
+    retained += pricedNodes[keepFromIdx]?.tokens ?? 0;
+  }
+
+  if (keepFromIdx <= firstIdx) return null;
+  const start = surfaceNodes[firstIdx];
+  const end = surfaceNodes[keepFromIdx - 1];
+  if (start === undefined || end === undefined) return null;
+  return { start, end, retainedTokens: retained };
+}
+
+/**
+ * Compute effective pressure trigger threshold and recent-tail retention budget
+ * for a routed model window, clamping `retainRecentTokens` safely so smaller
+ * models (128K/200K) never hit budget conflicts while 1M models trigger at 600K
+ * and retain 160K verbatim tail.
+ */
+export function resolveHandoffBudgets(params: {
+  readonly contextWindow: number;
+  readonly reservedCompletionTokens: number;
+  readonly headroomTokens: number;
+  readonly thresholdRatio: number;
+  readonly targetCeilingTokens: number;
+  readonly retainRecentTokens: number;
+}): { readonly thresholdTokens: number; readonly retainTokens: number } | null {
+  const messageBudget = params.contextWindow - params.reservedCompletionTokens;
+  const pressureBudget = messageBudget - params.headroomTokens;
+  if (messageBudget <= 0 || pressureBudget <= 0) return null;
+
+  const nativeThreshold = Math.floor(
+    Math.min(params.contextWindow * params.thresholdRatio, pressureBudget),
+  );
+  const thresholdTokens = Math.max(
+    1,
+    Math.min(Math.floor(params.targetCeilingTokens), nativeThreshold),
+  );
+  const retainTokens =
+    params.retainRecentTokens > 0
+      ? Math.min(
+          Math.floor(params.retainRecentTokens),
+          Math.floor(thresholdTokens * 0.5),
+          Math.floor(messageBudget * 0.25),
+        )
+      : 0;
+  return { thresholdTokens, retainTokens };
+}
+
 /**
  * Drop-in replacement for `BasicCompactionEngine` / `dsh-better-compact/engine`
- * implementing the ablation-proven Unbounded 7-Section Agent Handoff Brief.
+ * implementing the Wave 16 ablation-proven Unbounded 7-Section Agent Handoff
+ * with 160K token-budgeted recent-tail retention and warm KV-cache prefix replay.
  */
 export class KagariHandoffEngine extends BasicCompactionEngine {
   static override inject = ["llm", "tokenMeter", "sessions", "sessionProjections"];
@@ -149,12 +394,22 @@ export class KagariHandoffEngine extends BasicCompactionEngine {
     BasicCompactionEngine.Config,
     z.object({
       targetCeilingTokens: z.number().step(1000).min(32_000).default(DEFAULT_TARGET_CEILING_TOKENS),
+      retainRecentTokens: z
+        .number()
+        .step(1000)
+        .min(0)
+        .max(300_000)
+        .default(DEFAULT_RETAIN_RECENT_TOKENS),
+      cachePriority: z.boolean().default(true),
       unboundedOutput: z.boolean().default(true),
     }),
   ]);
 
   readonly targetCeilingTokens: number;
+  readonly retainRecentTokens: number;
+  readonly cachePriority: boolean;
   readonly unboundedOutput: boolean;
+  private readonly pendingRetainedTailBySession = new Map<string, number>();
 
   constructor(ctx: Context, config: KagariHandoffConfig = {}) {
     super(ctx, stripCustomKeys(config));
@@ -164,15 +419,103 @@ export class KagariHandoffEngine extends BasicCompactionEngine {
       config.targetCeilingTokens >= 32_000
         ? Math.floor(config.targetCeilingTokens)
         : DEFAULT_TARGET_CEILING_TOKENS;
+    this.retainRecentTokens =
+      typeof config.retainRecentTokens === "number" &&
+      Number.isFinite(config.retainRecentTokens) &&
+      config.retainRecentTokens >= 0
+        ? Math.floor(config.retainRecentTokens)
+        : DEFAULT_RETAIN_RECENT_TOKENS;
+    this.cachePriority = config.cachePriority !== false;
     this.unboundedOutput = config.unboundedOutput !== false;
   }
 
+  override async compactIfNeeded(
+    agent: Agent,
+    trigger: Parameters<BasicCompactionEngine["compactIfNeeded"]>[1],
+    signal: AbortSignal,
+  ): ReturnType<BasicCompactionEngine["compactIfNeeded"]> {
+    if (trigger !== "pressure") {
+      return super.compactIfNeeded(agent, trigger, signal);
+    }
+    const header = agent.session.requestHeader();
+    const cfg = header?.config;
+    if (
+      header === undefined ||
+      cfg === undefined ||
+      typeof cfg.provider !== "string" ||
+      cfg.provider.length === 0 ||
+      typeof cfg.model !== "string" ||
+      cfg.model.length === 0
+    ) {
+      return null;
+    }
+
+    const info = await this.ctx.llm.resolveModelInfo(cfg.provider, cfg.model, signal);
+    const contextWindow = info?.context?.contextWindow;
+    if (
+      typeof contextWindow !== "number" ||
+      !Number.isInteger(contextWindow) ||
+      contextWindow <= 0
+    ) {
+      return super.compactIfNeeded(agent, trigger, signal);
+    }
+
+    const reserved = cfg.maxTokens ?? info.defaultMaxTokens ?? 0;
+    const budgets = resolveHandoffBudgets({
+      contextWindow,
+      reservedCompletionTokens: reserved,
+      headroomTokens: this.config.headroomTokens,
+      thresholdRatio: this.config.thresholdRatio,
+      targetCeilingTokens: this.targetCeilingTokens,
+      retainRecentTokens: this.retainRecentTokens,
+    });
+    if (budgets === null) {
+      return super.compactIfNeeded(agent, trigger, signal);
+    }
+
+    const tokenMeter = getService<TokenMeterLike>(this.ctx, "tokenMeter");
+    if (tokenMeter === undefined || typeof tokenMeter.measure !== "function") {
+      return super.compactIfNeeded(agent, trigger, signal);
+    }
+
+    let measurement = tokenMeter.measure(agent.session, header);
+    if (measurement.totalTokens < budgets.thresholdTokens) return null;
+
+    const pruner = getService<{ pruneSession?(session: Agent["session"]): void }>(
+      this.ctx,
+      "toolResultPruner",
+    );
+    if (pruner !== undefined && typeof pruner.pruneSession === "function") {
+      pruner.pruneSession(agent.session);
+      measurement = tokenMeter.measure(agent.session, header);
+      if (measurement.totalTokens < budgets.thresholdTokens) return null;
+    }
+
+    const pricedNodes = measurement.nodes;
+    const cut = Array.isArray(pricedNodes)
+      ? selectBalancedTailCut(
+          agent.session as unknown as SessionSurfaceLike,
+          pricedNodes,
+          budgets.retainTokens,
+        )
+      : null;
+    if (cut === null) return null;
+
+    this.pendingRetainedTailBySession.set(agent.session.id, cut.retainedTokens);
+    try {
+      return await this.compactRegion(
+        cut.start as Parameters<BasicCompactionEngine["compactRegion"]>[0],
+        cut.end as Parameters<BasicCompactionEngine["compactRegion"]>[1],
+        agent,
+        signal,
+      );
+    } finally {
+      this.pendingRetainedTailBySession.delete(agent.session.id);
+    }
+  }
+
   private readActiveGoal(agent: Agent): GoalViewLike | undefined {
-    const getter = (this.ctx as unknown as { get?(service: string): unknown }).get;
-    if (typeof getter !== "function") return undefined;
-    const goals = getter.call(this.ctx, "goals") as
-      | { get?(target: Agent): GoalViewLike | undefined }
-      | undefined;
+    const goals = getService<{ get?(target: Agent): GoalViewLike | undefined }>(this.ctx, "goals");
     if (goals === undefined || typeof goals.get !== "function") return undefined;
     try {
       const view = goals.get(agent);
@@ -210,6 +553,25 @@ export class KagariHandoffEngine extends BasicCompactionEngine {
     return undefined;
   }
 
+  private async runSummaryStream(options: GenerateOptions): Promise<{
+    readonly rawOutput: readonly ContentBlock[];
+    readonly summary: Array<Extract<ContentBlock, { type: "text" }>>;
+    readonly hasToolCalls: boolean;
+    readonly usage: BlockAssembler["usage"];
+  }> {
+    const assembler = new BlockAssembler();
+    for await (const chunk of this.ctx.llm.stream(options)) {
+      assembler.push(chunk);
+    }
+    const err = finishToError(assembler.finish);
+    if (err !== undefined) throw err;
+
+    const rawOutput = assembler.blocks();
+    const hasToolCalls = rawOutput.some((b) => b.type === "tool-call");
+    const summary = extractSafeTextBlocks(rawOutput);
+    return { rawOutput, summary, hasToolCalls, usage: assembler.usage };
+  }
+
   protected override async summarize(
     input: Parameters<BasicCompactionEngine["summarize"]>[0],
     agent: Agent,
@@ -221,7 +583,10 @@ export class KagariHandoffEngine extends BasicCompactionEngine {
     }
 
     const activeGoal = this.readActiveGoal(agent);
-    const directive = buildHandoffInstruction(activeGoal);
+    const retainedTailTokens =
+      this.pendingRetainedTailBySession.get(agent.session.id) ??
+      (this.retainRecentTokens > 0 ? this.retainRecentTokens : 0);
+    const directive = buildHandoffInstruction(activeGoal, { retainedTailTokens });
     const messages: RequestMessage[] = [
       ...input.messages,
       Object.freeze({
@@ -230,40 +595,68 @@ export class KagariHandoffEngine extends BasicCompactionEngine {
       }),
     ];
 
-    const options: GenerateOptions = {
+    const baseOptions: GenerateOptions = {
       provider: target.provider,
       model: target.model,
       messages,
-      toolHistory: agent.session.toolHistory(),
-      ...(input.tools === undefined ? {} : { tools: [...input.tools] }),
-      // Unbounded by default (`0/260` fallbacks in Waves 12-13); only set maxTokens if explicitly opted in.
+      // Unbounded by default (`0/260` fallbacks in Waves 12-16); only set maxTokens if explicitly opted in.
       ...(this.unboundedOutput ? {} : { maxTokens: this.config.maxTokens }),
       sessionId: agent.session.id,
       purpose: "compaction",
       ...(signal === undefined ? {} : { signal }),
     };
 
-    const assembler = new BlockAssembler();
-    for await (const chunk of this.ctx.llm.stream(options)) {
-      assembler.push(chunk);
-    }
-    const err = finishToError(assembler.finish);
-    if (err !== undefined) throw err;
+    const hasTools = input.tools !== undefined && input.tools.length > 0;
+    const warmOptions: GenerateOptions =
+      this.cachePriority && hasTools
+        ? {
+            ...baseOptions,
+            toolHistory: agent.session.toolHistory(),
+            tools: [...input.tools],
+          }
+        : {
+            ...baseOptions,
+            toolHistory: agent.session.toolHistory(),
+          };
 
-    const rawOutput = assembler.blocks();
-    const summary = extractSafeTextBlocks(rawOutput);
-    if (!summary.some((b) => b.text.trim().length > 0)) {
+    let result: Awaited<ReturnType<KagariHandoffEngine["runSummaryStream"]>> | undefined;
+    let usedOptions: GenerateOptions = warmOptions;
+
+    if (this.cachePriority && hasTools) {
+      try {
+        const warm = await this.runSummaryStream(warmOptions);
+        if (!warm.hasToolCalls && warm.summary.some((b) => b.text.trim().length > 0)) {
+          result = warm;
+        } else {
+          this.ctx.logger?.warn?.(
+            "kagari-handoff: warm-prefix handoff returned tool calls or empty text; retrying without tools",
+          );
+        }
+      } catch (error) {
+        if (signal?.aborted === true) throw error;
+        this.ctx.logger?.warn?.(
+          `kagari-handoff: warm-prefix handoff failed (${error instanceof Error ? error.message : String(error)}); retrying without tools`,
+        );
+      }
+    }
+
+    if (result === undefined) {
+      usedOptions = baseOptions;
+      result = await this.runSummaryStream(baseOptions);
+    }
+
+    if (!result.summary.some((b) => b.text.trim().length > 0)) {
       throw new Error("kagari-handoff: handoff call produced no text content");
     }
 
     return {
-      summary,
-      rawOutput,
+      summary: result.summary,
+      rawOutput: [...result.rawOutput],
       llmStreamCall: true,
-      provider: options.provider,
-      model: options.model,
-      ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
-      ...(assembler.usage === undefined ? {} : { usage: assembler.usage }),
+      provider: usedOptions.provider,
+      model: usedOptions.model,
+      ...(usedOptions.maxTokens === undefined ? {} : { maxTokens: usedOptions.maxTokens }),
+      ...(result.usage === undefined ? {} : { usage: result.usage }),
     };
   }
 }

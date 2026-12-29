@@ -49,6 +49,13 @@ export const Config = Schema.object({
       .step(10_000)
       .default(600_000)
       .volatile(),
+    retainRecentTokens: Schema.number()
+      .min(0)
+      .max(300_000)
+      .step(10_000)
+      .default(160_000)
+      .volatile(),
+    cachePriority: Schema.boolean().default(true).volatile(),
     unboundedOutput: Schema.boolean().default(true).volatile(),
   }),
   observationPack: Schema.object({

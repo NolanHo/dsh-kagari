@@ -55,6 +55,8 @@ test("loads the kagari preset definition with official primitives and ablation-p
   assert.equal(findRow(preset.plugins, "kagari-blind-verifier")?.config.model, "deepseek-flash");
   assert.equal(findRow(preset.plugins, "kagari-blind-verifier")?.config.auditTextOnlyTurns, false);
   assert.equal(findRow(preset.plugins, "kagari-handoff")?.config.targetCeilingTokens, 600000);
+  assert.equal(findRow(preset.plugins, "kagari-handoff")?.config.retainRecentTokens, 160000);
+  assert.equal(findRow(preset.plugins, "kagari-handoff")?.config.cachePriority, true);
   assert.equal(findRow(preset.plugins, "kagari-handoff")?.config.unboundedOutput, true);
   assert.equal(findRow(preset.plugins, "kagari-observation-pack")?.config.thresholdBytes, 24576);
   assert.equal(findRow(preset.plugins, "kagari-observation-pack")?.config.fullSends, 6);

@@ -527,6 +527,37 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
                   props.resetField("handoffTargetCeilingTokens");
                 }}
               />
+              <TextRow
+                id="kagari-settings-handoff-retain-tokens"
+                field={state.fields.handoffRetainRecentTokens}
+                label={t("handoffRetainRecentTokensLabel")}
+                hint={t("handoffRetainRecentTokensHint")}
+                numeric
+                errorText={fieldErrorText(state.fields.handoffRetainRecentTokens.error, t)}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(text) => {
+                  props.setText("handoffRetainRecentTokens", text);
+                }}
+                onReset={() => {
+                  props.resetField("handoffRetainRecentTokens");
+                }}
+              />
+              <ToggleRow
+                field={state.fields.handoffCachePriority}
+                label={t("handoffCachePriorityLabel")}
+                hint={t("handoffCachePriorityHint")}
+                overriddenLabel={overriddenLabel}
+                resetLabel={resetLabel}
+                disabled={disabled}
+                onChange={(checked) => {
+                  props.setBoolean("handoffCachePriority", checked);
+                }}
+                onReset={() => {
+                  props.resetField("handoffCachePriority");
+                }}
+              />
               <ToggleRow
                 field={state.fields.handoffUnboundedOutput}
                 label={t("handoffUnboundedOutputLabel")}
