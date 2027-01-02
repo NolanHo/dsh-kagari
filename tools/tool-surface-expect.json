@@ -7,10 +7,7 @@
       "properties": {
         "action": {
           "type": "string",
-          "enum": [
-            "outline",
-            "search"
-          ],
+          "enum": ["outline", "search"],
           "description": "\"outline\" for AST file skeleton / directory Repo Map; \"search\" for read-only AST syntax/kind search."
         },
         "path": {
@@ -27,13 +24,7 @@
         },
         "kind": {
           "type": "string",
-          "enum": [
-            "all",
-            "exports",
-            "functions",
-            "classes",
-            "types"
-          ],
+          "enum": ["all", "exports", "functions", "classes", "types"],
           "description": "Outline only: filter symbol categories (default \"all\")."
         },
         "pattern": {
@@ -53,25 +44,16 @@
           "description": "Search only: max returned hits (1-200, default 50)."
         }
       },
-      "required": [
-        "action"
-      ]
+      "required": ["action"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "action",
-        "target",
-        "text"
-      ],
+      "required": ["action", "target", "text"],
       "properties": {
         "action": {
           "type": "string",
-          "enum": [
-            "outline",
-            "search"
-          ]
+          "enum": ["outline", "search"]
         },
         "target": {
           "type": "string"
@@ -100,12 +82,7 @@
         },
         "surface": {
           "type": "string",
-          "enum": [
-            "auto",
-            "knowledge",
-            "memory",
-            "worklog"
-          ],
+          "enum": ["auto", "knowledge", "memory", "worklog"],
           "description": "\"auto\" (default): search curated `knowledge/` first and supplement from `memory/` if needed; \"knowledge\", \"memory\", or \"worklog\" restricts to one surface."
         },
         "path_prefix": {
@@ -121,20 +98,12 @@
           "description": "Maximum matches to return (1-15, default 6)."
         }
       },
-      "required": [
-        "query"
-      ]
+      "required": ["query"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "query",
-        "searchedSurfaces",
-        "docsRoot",
-        "matches",
-        "text"
-      ],
+      "required": ["query", "searchedSurfaces", "docsRoot", "matches", "text"],
       "properties": {
         "query": {
           "type": "string"
@@ -153,25 +122,14 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-              "path",
-              "surface",
-              "title",
-              "heading",
-              "score",
-              "snippet"
-            ],
+            "required": ["path", "surface", "title", "heading", "score", "snippet"],
             "properties": {
               "path": {
                 "type": "string"
               },
               "surface": {
                 "type": "string",
-                "enum": [
-                  "knowledge",
-                  "memory",
-                  "worklog"
-                ]
+                "enum": ["knowledge", "memory", "worklog"]
               },
               "title": {
                 "type": "string"
@@ -213,9 +171,7 @@
           "description": "Maximum bytes to return per call (default: 16384, max: 262144)."
         }
       },
-      "required": [
-        "id"
-      ]
+      "required": ["id"]
     },
     "outputSchema": {
       "type": "object",
@@ -236,12 +192,7 @@
           "type": "string"
         }
       },
-      "required": [
-        "id",
-        "offset",
-        "totalBytes",
-        "text"
-      ]
+      "required": ["id", "offset", "totalBytes", "text"]
     }
   },
   {
@@ -256,11 +207,7 @@
         },
         "scope": {
           "type": "string",
-          "enum": [
-            "all",
-            "workspace",
-            "session"
-          ],
+          "enum": ["all", "workspace", "session"],
           "description": "Where to search: every indexed session (default; subagent sessions are not indexed), one working directory (needs cwd), or one session (needs session)."
         },
         "cwd": {
@@ -328,9 +275,7 @@
           "description": "Run inside a persistent tmux session on the host for programs that need a terminal. The session can be taken over with `tmux attach -t dsh-<call>`; output is captured from the pane. Defaults to false, which runs headless and keeps stdout and stderr separate."
         }
       },
-      "required": [
-        "host"
-      ]
+      "required": ["host"]
     },
     "outputSchema": {
       "type": "string"
@@ -357,17 +302,12 @@
           "description": "Optional search provider ids. Each named channel is queried and its sources are merged; omit to use the configured default."
         }
       },
-      "required": [
-        "queries"
-      ]
+      "required": ["queries"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "sources",
-        "truncated"
-      ],
+      "required": ["sources", "truncated"],
       "properties": {
         "content": {
           "type": "string"
@@ -377,9 +317,7 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-              "url"
-            ],
+            "required": ["url"],
             "properties": {
               "url": {
                 "type": "string"
