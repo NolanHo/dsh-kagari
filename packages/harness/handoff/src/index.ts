@@ -411,23 +411,17 @@ export class HandoffEngine extends BasicCompactionEngine {
   static override Config: z<HandoffConfig> = z.intersect([
     BasicCompactionEngine.Config,
     z.object({
-      targetCeilingTokens: z
-        .number()
-        .step(1000)
-        .min(32_000)
-        .default(DEFAULT_TARGET_CEILING_TOKENS)
-        .volatile(),
+      targetCeilingTokens: z.number().step(1000).min(32_000).default(DEFAULT_TARGET_CEILING_TOKENS),
       retainRecentTokens: z
         .number()
         .step(1000)
         .min(0)
         .max(300_000)
-        .default(DEFAULT_RETAIN_RECENT_TOKENS)
-        .volatile(),
-      cachePriority: z.boolean().default(true).volatile(),
-      unboundedOutput: z.boolean().default(true).volatile(),
+        .default(DEFAULT_RETAIN_RECENT_TOKENS),
+      cachePriority: z.boolean().default(true),
+      unboundedOutput: z.boolean().default(true),
     }),
-  ]) as unknown as z<HandoffConfig>;
+  ]);
 
   private readonly rawHandoffConfig: HandoffConfig;
   private readonly pendingRetainedTailBySession = new Map<string, number>();
