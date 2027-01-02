@@ -7,7 +7,7 @@
 <p align="center">
   <a href="../../LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <a href="package.json"><img alt="Node ^24.22.3 || >=26.13.1" src="https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933?logo=node.js&amp;logoColor=white"></a>
-  <a href="package.json"><img alt="DSH 0.4.0-alpha.1" src="https://img.shields.io/badge/DSH-0.4.0--alpha.1-4B32C3"></a>
+  <a href="package.json"><img alt="DSH 0.4.0-rc.2" src="https://img.shields.io/badge/DSH-0.4.0--rc.2-4B32C3"></a>
   <a href="https://github.com/NolanHo/dsh-kagari"><img alt="GitHub" src="https://img.shields.io/badge/repo-GitHub-181717?logo=github&amp;logoColor=white"></a>
 </p>
 
@@ -57,33 +57,33 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 
 ## 能力地图
 
-| 能力             | 做什么                                                                                                                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 命令准入         | forbidden 直接拒跑；held 注册成 job 等释放（释放必须写理由）；规则可带 `unless` 豁免远端命令；判定同时供等待探针复用                                                                                    |
-| Job 观测         | 每个 job 注册即有策略：内容、停滞、超期；模型可通过 `bash expect` 声明预期，没有独立 watchdog 工具                                                                                                      |
-| 子代理结算       | 结算 notice 是唯一内容通道；`wait_agent` 只回状态；回合守卫让父会话带着在途子代理时收不了工                                                                                                             |
-| 定时任务         | `schedule_create` / `schedule_edit` / `schedule_list` / `schedule_view`：到点由宿主恢复会话并投递；一次性与周期任务都持久保存                                                                           |
-| 可交互 job       | `job_spawn` 起一个本地 PTY（runner 连接时）或远程 PTY / 管道进程，`job_input` 支持普通文本、原始控制字节与 EOF；输出与终止仍用 `job_output` / `job_kill`                                                |
-| 作业输出与等待   | `kagari-jobs` 提供 `job_output` / `job_list` / `job_kill`：`job_output` 兼具增量读取与事件驱动的 `wait`/`match` 等待（1s–3m），已结算未匹配立刻返回                                                     |
-| 统一 `bash`      | 收敛本地命令、inline Python/Node（`language` + `code`，落自动清理 scratch 文件并走预装解释器）、单脚本（`script` + `args`）与远程主机（`host` / `tmux`），统一 60s 前台转后台生命周期                   |
-| 三阶段卡死监护   | 统一监护 Native 与 AgentPort 子代理的 `llm-wait` / `llm-stream` / `tool:<name>` 三阶段：等待与工具阶段每 10m 提醒父代理不强杀，仅 `llm-stream` 冻结 3m 自动取消                                         |
-| Plan 模式        | 官方 `@deepseek-ai/dsh-plan-mode` 原生计划模式，零 runtime 劫持                                                                                                                                         |
-| 长期目标         | `dsh-better-goal` 提供目标域（`fixed` 1024 轮）；退出 Goal 或有工作区代码改动时由 `kagari-blind-verifier` 独立无偏盲审（`REJECT` 自动重新激活 Goal）                                                   |
-| PTC 等待豁免     | `dsh-better-ptc` 单例服务在等待工具运行期间暂停 `run_code` wall-clock deadline，覆盖 `exit_plan_mode`、`ask_user_question`、`wait_agent` 与 `job_output`                                                |
-| 24/7 提问交互    | `dsh-better-ask-user` 覆写 `ask_user_question` 与 Web 提问卡片：120s 输入续期倒计时；普通提问到期保持 pending（`native`），Goal 运行期到期采用带标记的默认选项（`default`）；计划审批与人工授权始终手动 |
-| 交接与无损归档   | `kagari-handoff`（7 段式交接简报 + `600K` 上限 + 无截断输出）+ `kagari-observation-pack`（延迟 6 步内联保 KV-Cache、`>= 24 KiB` 内容寻址落盘与 `obs_recall` 无损召回）                                |
-| 技能             | 目录与按需加载；随包内置通用工作流技能，宿主环境按需补充私有技能                                                                                                                                        |
+| 能力           | 做什么                                                                                                                                                                                                  |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 命令准入       | forbidden 直接拒跑；held 注册成 job 等释放（释放必须写理由）；规则可带 `unless` 豁免远端命令；判定同时供等待探针复用                                                                                    |
+| Job 观测       | 每个 job 注册即有策略：内容、停滞、超期；模型可通过 `bash expect` 声明预期，没有独立 watchdog 工具                                                                                                      |
+| 子代理结算     | 结算 notice 是唯一内容通道；`wait_agent` 只回状态；回合守卫让父会话带着在途子代理时收不了工                                                                                                             |
+| 定时任务       | `schedule_create` / `schedule_edit` / `schedule_list` / `schedule_view`：到点由宿主恢复会话并投递；一次性与周期任务都持久保存                                                                           |
+| 可交互 job     | `job_spawn` 起一个本地 PTY（runner 连接时）或远程 PTY / 管道进程，`job_input` 支持普通文本、原始控制字节与 EOF；输出与终止仍用 `job_output` / `job_kill`                                                |
+| 作业输出与等待 | `kagari-jobs` 提供 `job_output` / `job_list` / `job_kill`：`job_output` 兼具增量读取与事件驱动的 `wait`/`match` 等待（1s–3m），已结算未匹配立刻返回                                                     |
+| 统一 `bash`    | 收敛本地命令、inline Python/Node（`language` + `code`，落自动清理 scratch 文件并走预装解释器）、单脚本（`script` + `args`）与远程主机（`host` / `tmux`），统一 60s 前台转后台生命周期                   |
+| 三阶段卡死监护 | 统一监护 Native 与 AgentPort 子代理的 `llm-wait` / `llm-stream` / `tool:<name>` 三阶段：等待与工具阶段每 10m 提醒父代理不强杀，仅 `llm-stream` 冻结 3m 自动取消                                         |
+| Plan 模式      | 官方 `@deepseek-ai/dsh-plan-mode` 原生计划模式，零 runtime 劫持                                                                                                                                         |
+| 长期目标       | `dsh-better-goal` 提供目标域（`fixed` 1024 轮）；退出 Goal 或有工作区代码改动时由 `kagari-blind-verifier` 独立无偏盲审（`REJECT` 自动重新激活 Goal）                                                    |
+| PTC 等待豁免   | `dsh-better-ptc` 单例服务在等待工具运行期间暂停 `run_code` wall-clock deadline，覆盖 `exit_plan_mode`、`ask_user_question`、`wait_agent` 与 `job_output`                                                |
+| 24/7 提问交互  | `dsh-better-ask-user` 覆写 `ask_user_question` 与 Web 提问卡片：120s 输入续期倒计时；普通提问到期保持 pending（`native`），Goal 运行期到期采用带标记的默认选项（`default`）；计划审批与人工授权始终手动 |
+| 交接与无损归档 | `kagari-handoff`（7 段式交接简报 + `600K` 上限 + 无截断输出）+ `kagari-observation-pack`（延迟 6 步内联保 KV-Cache、`>= 24 KiB` 内容寻址落盘与 `obs_recall` 无损召回）                                  |
+| 技能           | 目录与按需加载；随包内置通用工作流技能，宿主环境按需补充私有技能                                                                                                                                        |
 
 ### 同源：dsh-apollo
 
 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 与本仓库同源：两支都在 DSH 上把工程工作流做成 preset，并在同一组问题上互相借鉴思想——
 
-| 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                                                          |
-| ---------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | Standard 模式 `kagari-constitution`（`kagari-ptc` 依 Waves 5–10 实证自动关闭）                         |
-| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 官方 `tool-subagent` / `tool-subagent-control` + 单一 `kagari-exit-guard` + `kagari-admission`         |
+| 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                                                           |
+| ---------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | Standard 模式 `kagari-constitution`（`kagari-ptc` 依 Waves 5–10 实证自动关闭）                          |
+| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 官方 `tool-subagent` / `tool-subagent-control` + 单一 `kagari-exit-guard` + `kagari-admission`          |
 | 交接与归档 | better-compact：native / goal / handoff 三种模式                   | 消融实证的 `kagari-handoff`（600K 无截断 7 段式交接）+ `kagari-observation-pack`（24 KiB / 6 无损归档） |
-| 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` + `kagari-dirty-edit-guard` + `kagari-blind-verifier`（v14 无偏盲审）                |
+| 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` + `kagari-dirty-edit-guard` + `kagari-blind-verifier`（v14 无偏盲审）                 |
 
 两边实现独立，但 kagari 复用同一族的三个插件作为依赖（`dsh-better-goal` 提供目标域、`dsh-better-ptc` 提供 PTC deadline 豁免单例、`dsh-better-ask-user` 提供 24/7 提问等待与卡片）；它们不共享 kagari 的代码，装在同一 profile 时保留上游规范行 id。
 
@@ -217,7 +217,7 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 
 ## 安装
 
-需要 Node.js `^24.22.3 || >=26.13.1` 与 DSH `>=0.4.0-alpha.1 <0.4.1`（测试基线 `0.4.0-alpha.1`）。包已具备 npm 公开打包与发布元数据（详见 [`docs/releasing.md`](../../docs/releasing.md)），也可直接从源码构建并通过 `link:` 安装到 profile。
+需要 Node.js `^24.22.3 || >=26.13.1` 与 DSH `>=0.4.0-rc.2 <0.4.1`（测试基线 `0.4.0-rc.2`）。包已具备 npm 公开打包与发布元数据（详见 [`docs/releasing.md`](../../docs/releasing.md)），也可直接从源码构建并通过 `link:` 安装到 profile。
 
 ```sh
 # 构建 workspace（dsh-kagari 与 dsh-agentport 等 TypeScript 包均编译到 lib/，lib/ 不入库）

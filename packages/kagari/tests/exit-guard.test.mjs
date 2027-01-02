@@ -102,7 +102,10 @@ test("kagari-exit-guard declares empty inject and registers wait_agent + job_out
   assert.equal(name, "kagari-exit-guard");
   assert.deepEqual(inject, []);
   const h = createHarness();
-  assert.deepEqual(h.ptcExempted.sort(), ["job_output", "wait_agent"]);
+  assert.deepEqual(
+    h.ptcExempted.sort((a, b) => a.localeCompare(b)),
+    ["job_output", "wait_agent"],
+  );
   h.dispose();
   assert.deepEqual(h.ptcExempted, []);
 });
@@ -210,6 +213,9 @@ test("kagari-exit-guard releases turn once maxWaitMs elapses and respects enable
   const steeredOff = [];
   hOff.emit("agent/turn-stopping", { agent: { id: "p-3", steer: (m) => steeredOff.push(m) } });
   assert.equal(steeredOff.length, 0);
-  assert.deepEqual(hOff.ptcExempted.sort(), ["job_output", "wait_agent"]);
+  assert.deepEqual(
+    hOff.ptcExempted.sort((a, b) => a.localeCompare(b)),
+    ["job_output", "wait_agent"],
+  );
   hOff.dispose();
 });

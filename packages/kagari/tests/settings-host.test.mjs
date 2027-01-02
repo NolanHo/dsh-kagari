@@ -188,7 +188,10 @@ test("apply suppresses auto-generated settings and hot-reloads presets on loader
 
   await apply(ctx, config);
   assert.deepEqual(settingsCalls, [{ opts: { auto: false }, owner: fiber }]);
-  assert.deepEqual([...activePresets.keys()].sort(), ["kagari", "kagari-ptc"]);
+  assert.deepEqual(
+    [...activePresets.keys()].sort((a, b) => a.localeCompare(b)),
+    ["kagari", "kagari-ptc"],
+  );
   assert.equal(
     findRow(activePresets.get("kagari").plugins, "kagari-exit-guard").config.guardJobs,
     false,

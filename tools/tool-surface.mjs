@@ -40,7 +40,7 @@ const PLUGINS = [
 ];
 
 // Keep import referenced while admission remains a zero-tool pre-execute gate.
-void applyAdmission;
+export const ZERO_TOOL_PLUGINS = [applyAdmission];
 
 /** Preset plugin ids that register a tool, exported for the composition check. */
 export const TOOL_PLUGINS = PLUGINS.map(({ plugin }) => plugin);

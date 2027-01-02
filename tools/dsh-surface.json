@@ -1,6 +1,6 @@
 {
-  "tested": "0.4.0-alpha.1",
-  "range": ">=0.4.0-alpha.1 <0.4.1",
+  "tested": "0.4.0-rc.2",
+  "range": ">=0.4.0-rc.2 <0.4.1",
   "hostPackages": [
     "@deepseek-ai/cordis",
     "@deepseek-ai/dsh-agent",
@@ -26,6 +26,7 @@
     "@deepseek-ai/dsh-session-data",
     "@deepseek-ai/dsh-session-persistence",
     "@deepseek-ai/dsh-session-persistence-jsonl",
+    "@deepseek-ai/dsh-session-persistence-sqlite",
     "@deepseek-ai/dsh-session-projection",
     "@deepseek-ai/dsh-session-projection-cache",
     "@deepseek-ai/dsh-session-query",
