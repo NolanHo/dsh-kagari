@@ -1,0 +1,12 @@
+# kagari-worker-ptc variant: Recommended Supermesh Worker preset (Pure PTC).
+#
+# Combines `worker.yml` (Supermesh-native persona, disabled static constitution,
+# pre-`report(ready)` quality gate, 600K/160K handoff, delayed observation pack)
+# with `@deepseek-ai/dsh-tool-registry-ptc` (`run_code`) so Supermesh `manager`
+# (native PTC) and `worker` (`kagari-worker-ptc`) run end-to-end Pure PTC.
+
+- id: tool-registry-ptc
+  name: "@deepseek-ai/dsh-tool-registry-ptc"
+  config:
+    maxSubCallsPerMinute: 1024
+    maxParallelSubCalls: 10

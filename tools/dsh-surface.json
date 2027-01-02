@@ -106,6 +106,7 @@
     "agentPresets",
     "agents",
     "attachments",
+    "betterPtc",
     "configForms",
     "connection",
     "connection:authentication",

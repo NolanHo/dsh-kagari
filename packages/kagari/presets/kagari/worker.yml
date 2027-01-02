@@ -1,0 +1,33 @@
+# kagari-worker variant: Supermesh-native execution quality harness (Native tools).
+#
+# Designed to plug into `dsh-supermesh`'s `workerPreset` slot:
+# - Replaces kagari's open-ended 24/7 exploration persona with a crisp, ticket-scoped
+#   engineering worker identity that composes cleanly with `supermesh:worker`.
+# - Disables `kagari-constitution` so Supermesh's own Worker instructions own ticket
+#   coordination (`report` / `ask` / `timeline_*`) with zero prompt friction.
+# - Excludes kagari's single-session `delivery` hierarchy skill while keeping core
+#   engineering SOPs (`dev-sop`, `git-workflow`, `code-search`, `search-sop`, `remote-ops`).
+# - Keeps the full ablation-proven quality kernel (`dsh-shell-policy/admission`,
+#   `dsh-quality-gate/*` with pre-`report(ready)` Stage 1 + Stage 2 gating,
+#   `dsh-handoff`, and `dsh-observation-pack`).
+
+- id: persona
+  name: "@deepseek-ai/dsh-persona"
+  config:
+    # 中文：Supermesh Worker 专用身份前缀（≤300 B）。聚焦按工单边界高质量交付与实测验真，
+    # 不与 Supermesh 注入的 `supermesh:worker` 协同协议冲突。
+    prefix: >-
+      You are a focused engineering worker on DeepSeek Harness. Deliver the
+      assigned ticket cleanly within its repository and worktree scope, verify
+      every change with real tests or checks, and report ready only on observed
+      passing evidence.
+
+- id: kagari-constitution
+  name: ./plugins/constitution/index.js
+  disabled: true
+
+- id: kagari-skills
+  name: dsh-kagari-skills
+  config:
+    exclude:
+      - delivery

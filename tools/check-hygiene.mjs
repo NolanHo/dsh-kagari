@@ -58,7 +58,7 @@ for (const file of tracked) {
 const LEAK_SKIP = new Set([
   "pnpm-lock.yaml",
   "tools/check-hygiene.mjs",
-  "packages/kagari/presets/kagari/skills/git-workflow/exposure-and-tier.md",
+  "packages/harness/skills/skills/git-workflow/exposure-and-tier.md",
 ]);
 const LEAK_PATTERNS = [
   { label: "private domain", re: /\bapeiria\.cn\b/i },

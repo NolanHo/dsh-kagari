@@ -39,7 +39,7 @@
             writebackMode: guided
             idleReviewMs: 30000
             idleReview:
-              enabled: true
+              enabled: false
               silent: true
               agentTeams: scoped
             runtimeMemory:

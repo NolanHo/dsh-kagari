@@ -128,17 +128,31 @@ async function packAndVerify(pkg, tmpDir) {
     },
   );
   let reportedFilename;
-  try {
-    const parsed = JSON.parse(packOut);
+  const parsePackJson = (raw) => {
+    const parsed = JSON.parse(raw);
     const record = Array.isArray(parsed) ? parsed.at(-1) : parsed;
-    if (typeof record?.filename === "string") reportedFilename = record.filename;
+    return typeof record?.filename === "string" ? record.filename : undefined;
+  };
+  try {
+    reportedFilename = parsePackJson(packOut);
   } catch {
-    reportedFilename = packOut
-      .trim()
-      .split(/\r?\n/u)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .at(-1);
+    // Lifecycle scripts (e.g. `prepare`) or Node engine warnings may precede the JSON block.
+    const jsonStart = packOut.indexOf("\n{");
+    if (jsonStart >= 0) {
+      try {
+        reportedFilename = parsePackJson(packOut.slice(jsonStart + 1));
+      } catch {
+        // Fall through to line fallback below.
+      }
+    }
+    if (reportedFilename === undefined) {
+      reportedFilename = packOut
+        .trim()
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .at(-1);
+    }
   }
   if (reportedFilename === undefined || !reportedFilename.endsWith(".tgz")) {
     problems.push(`${name}: pnpm pack did not report a tarball path`);

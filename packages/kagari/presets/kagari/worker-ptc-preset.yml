@@ -1,0 +1,3 @@
+name: 篝火 Worker（PTC 推荐）
+description: 面向 Supermesh workerPreset 的推荐主力执行内核（纯 PTC run_code）：去除探索型宪法冲突，保留无损观察归档、600K/160K 交接、裸机安全门禁与 report(ready) 前置盲审。
+order: 14

@@ -1,0 +1,57 @@
+{
+  "name": "dsh-observation-pack",
+  "version": "0.1.0",
+  "description": "KV-cache-safe delayed content-addressed tool output archiver (24 KiB / 6 steps) and O_NOFOLLOW obs_recall tool for any DeepSeek Harness preset.",
+  "keywords": [
+    "compaction",
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "harness",
+    "kv-cache",
+    "observation-pack"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NolanHo/dsh-kagari.git",
+    "directory": "packages/harness/observation-pack"
+  },
+  "files": [
+    "lib",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "rm -rf lib && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@deepseek-ai/schemastery": "^3.20.0",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "^3.20.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

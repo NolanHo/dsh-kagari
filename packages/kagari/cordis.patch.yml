@@ -18,15 +18,15 @@
   config:
     maxInlineTokens: 16000
 
-# ── teams: every kagari session starts with Agent Teams on ─────────────────
-# The collaboration model assumes the task board is available (see the
-# constitution's `Carriers` section), so the bundle turns it on at session
-# creation instead of leaving every session to enable it by hand. A patch row
-# replaces the whole config, so the base row's maxTasks is restated here.
+# ── teams: leave Agent Teams opt-in by default for Supermesh compatibility ─
+# Enabling Agent Teams globally at session creation hijacks Supermesh root
+# sessions (`reception`/`orchestrator`/`manager`/`worker`). Keep the higher
+# task capacity (`maxTasks: 256`) while leaving `defaultEnabled: false` so
+# interactive sessions opt in when needed without colliding with Supermesh.
 - id: agent-team
   config:
     maxTasks: 256
-    defaultEnabled: true
+    defaultEnabled: false
 
 - insert:
     - id: kagari
@@ -36,7 +36,7 @@
     - id: dsh-better-compact
       name: "dsh-better-compact"
       config:
-        mode: goal
+        mode: handoff
 
 # ── goals: dsh-better-goal owns the domain ──────────────────────────────────
 # One `goal` tool, one round driver, one GoalBar — a single owner for the goal

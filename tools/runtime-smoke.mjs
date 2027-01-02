@@ -446,19 +446,24 @@ const kagariRequire = createRequire(join(ROOT, "packages", "kagari", "package.js
 
 try {
   // ── Phase 1: Preset composition & dynamic import verification ─────────────
-  await runPhase("1. preset composition & dynamic imports (kagari + kagari-ptc)", async () => {
+  await runPhase("1. preset composition & dynamic imports (all 4 presets)", async () => {
     const { loadPresets } = await import(pathToFileURL(PRESET_LIB).href);
     const presets = loadPresets();
     assert.deepEqual(
       presets.map((preset) => preset.id),
-      ["kagari", "kagari-ptc"],
-      "expected kagari and kagari-ptc presets",
+      ["kagari", "kagari-ptc", "kagari-worker-ptc", "kagari-worker"],
+      "expected kagari, kagari-ptc, kagari-worker-ptc, and kagari-worker presets",
     );
 
     const extractedRows = new Map([
-      ["kagari-code-structure", "code-structure"],
+      ["kagari-admission", "tools/shell-policy"],
+      ["kagari-skills", "harness/skills"],
+      ["kagari-exit-guard", "harness/quality-gate"],
+      ["kagari-dirty-edit-guard", "harness/quality-gate"],
+      ["kagari-blind-verifier", "harness/quality-gate"],
+      ["kagari-handoff", "harness/handoff"],
+      ["kagari-observation-pack", "harness/observation-pack"],
       ["kagari-web-search", "web/search"],
-      ["tool-result-pruner", "micro-compact"],
     ]);
 
     const importedUrls = new Set();
@@ -486,12 +491,12 @@ try {
         );
       }
 
-      if (preset.id === "kagari-ptc") {
+      if (preset.id === "kagari-ptc" || preset.id === "kagari-worker-ptc") {
         const ptcRow = flat.find((row) => row?.id === "tool-registry-ptc");
         assert.equal(
           ptcRow?.name,
           "@deepseek-ai/dsh-tool-registry-ptc",
-          "kagari-ptc must mount @deepseek-ai/dsh-tool-registry-ptc",
+          `${preset.id} must mount @deepseek-ai/dsh-tool-registry-ptc`,
         );
       }
 
@@ -505,10 +510,12 @@ try {
           );
           if (!importedUrls.has(row.name)) {
             const mod = await import(row.name);
+            const isCordisPlugin =
+              typeof mod.apply === "function" || typeof mod.default === "function";
             assert.equal(
-              typeof mod.apply,
-              "function",
-              `${preset.id}: ${row.id} (${row.name}) must export apply()`,
+              isCordisPlugin,
+              true,
+              `${preset.id}: ${row.id} (${row.name}) must export apply() or a Cordis service class`,
             );
             assert.ok(
               typeof mod.name === "string" && mod.name.length > 0,

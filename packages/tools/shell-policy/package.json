@@ -29,6 +29,10 @@
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./admission": {
+      "types": "./lib/admission.d.ts",
+      "default": "./lib/admission.js"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {

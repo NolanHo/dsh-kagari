@@ -58,6 +58,7 @@ Rebuild with `pnpm build` before restarting DSH whenever package sources change.
 | Family                   | Directory                                              | Package(s)                                                                                      |
 | :----------------------- | :----------------------------------------------------- | :---------------------------------------------------------------------------------------------- |
 | KAGARI bundle            | [`packages/kagari`](packages/kagari/README.md)         | `dsh-kagari`                                                                                    |
+| Execution quality suite  | `packages/harness/*`                                   | `dsh-observation-pack`, `dsh-handoff`, `dsh-quality-gate`, `dsh-kagari-skills`                  |
 | Layered memory           | [`packages/memory`](packages/memory/README.md)         | `dsh-kagari-memory`                                                                             |
 | External subagent bridge | [`packages/agentport`](packages/agentport/README.md)   | `dsh-agentport`                                                                                 |
 | Search backends          | [`packages/web/search`](packages/web/search/README.md) | `dsh-web-search`                                                                                |
