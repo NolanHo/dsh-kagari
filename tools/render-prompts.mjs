@@ -3,11 +3,10 @@
  * Real assembled system prompt snapshot & invariant verification tool.
  *
  * Mounts the real built kagari prompt contributors (`persona` from
- * `agent.cordis.yml`, `kagari-constitution`, `kagari-bash`, `kagari-jobs`,
- * `kagari-tool-gate`, `kagari-web-search`, `kagari-skills`) and executes
- * `system-prompt/assemble` waterfall handlers across all 5 runtime tiers
- * (`L0`, `L1`, `L2`, `sidecar:inspector`, `sidecar:infra`) for both `kagari`
- * and `kagari-ptc`.
+ * `agent.cordis.yml`, `kagari-constitution`, `kagari-web-search`,
+ * `kagari-skills`) and executes `system-prompt/assemble` waterfall handlers
+ * across all 5 runtime tiers (`L0`, `L1`, `L2`, `sidecar:inspector`,
+ * `sidecar:infra`) for both `kagari` and `kagari-ptc`.
  *
  * Works standalone without requiring a sibling `deepseek-harness` checkout.
  *
@@ -240,7 +239,7 @@ function renderStandalonePtcSdk(toolDefs) {
     "declare const tools: {",
   ];
   for (const def of sorted) {
-    const props = Object.keys(def.parameters?.properties ?? {}).sort();
+    const props = Object.keys(def.parameters?.properties ?? {}).sort((a, b) => a.localeCompare(b));
     const sig = props.length === 0 ? "Record<string, never>" : `{ ${props.join(", ")} }`;
     lines.push(`  ${def.name}(args: ${sig}): Promise<unknown>;`);
   }
@@ -483,13 +482,17 @@ async function assemblePreset(preset, plugins) {
     });
 
     // 3. Mount real kagari prompt/tool plugins with their preset row configs.
-    const configOf = (id) => flat.find((row) => row?.id === id)?.config;
-    plugins.skills.apply(ctx, configOf("kagari-skills"));
-    plugins.constitution.apply(ctx);
-    plugins.bash.apply(ctx, configOf("kagari-bash"));
-    plugins.jobs.apply(ctx, configOf("kagari-jobs"));
-    plugins.toolGate.apply(ctx, configOf("kagari-tool-gate"));
-    plugins.webSearch.apply(ctx, configOf("kagari-web-search"));
+    const rowOf = (id) => flat.find((row) => row?.id === id);
+    const isEnabled = (id) => {
+      const row = rowOf(id);
+      return row !== undefined && row.disabled !== true;
+    };
+    const hasConstitution = isEnabled("kagari-constitution");
+    if (isEnabled("kagari-skills")) plugins.skills.apply(ctx, rowOf("kagari-skills")?.config);
+    if (hasConstitution) plugins.constitution.apply(ctx, rowOf("kagari-constitution")?.config);
+    if (isEnabled("kagari-web-search")) {
+      plugins.webSearch.apply(ctx, rowOf("kagari-web-search")?.config);
+    }
 
     // 4. For `kagari-ptc`, register PTC root registry prompt sections (`tools:ptc-only` + `tools:sdk`).
     const isPtc = flat.some((row) => row?.id === "tool-registry-ptc");
@@ -519,7 +522,7 @@ async function assemblePreset(preset, plugins) {
       });
       tiers.set(spec.label, { spec, ...assembled });
     }
-    return { presetId: preset.id, isPtc, tiers };
+    return { presetId: preset.id, isPtc, hasConstitution, tiers };
   } finally {
     ctx.disposeAll();
   }
@@ -610,8 +613,6 @@ function checkInvariants(results) {
   for (const result of results) {
     const prefix = result.presetId;
     const l0 = result.tiers.get("L0");
-    const l1 = result.tiers.get("L1");
-    const l2 = result.tiers.get("L2");
     const inspector = result.tiers.get("sidecar:inspector");
     const infra = result.tiers.get("sidecar:infra");
 
@@ -626,12 +627,6 @@ function checkInvariants(results) {
       } else {
         if (hasPtcOnly) problems.push(`${prefix}/${spec.label}: unexpected tools:ptc-only section`);
         if (hasSdk) problems.push(`${prefix}/${spec.label}: unexpected tools:sdk section`);
-      }
-    }
-    if (result.isPtc) {
-      const infraSdk = infra.sections.find((sec) => sec.name === "tools:sdk")?.text ?? "";
-      if (infraSdk.includes("tool_search(")) {
-        problems.push(`${prefix}/sidecar:infra: tools:sdk leaked tool_search to infra sidecar`);
       }
     }
 
@@ -653,50 +648,48 @@ function checkInvariants(results) {
       problems.push(`${prefix}: sidecar:infra must preserve harness:identity`);
     }
 
-    // 3. harness:identity stripped on L0, L1, L2, and sidecar:inspector.
+    // 3. When kagari-constitution is enabled, harness:identity is stripped on task/inspector tiers.
     for (const label of ["L0", "L1", "L2", "sidecar:inspector"]) {
       const entry = result.tiers.get(label);
-      if (entry.sections.some((sec) => sec.name === "harness:identity")) {
-        problems.push(`${prefix}/${label}: harness:identity was not stripped`);
-      }
       if (!entry.sections.some((sec) => sec.name === "deployment:persona-prefix")) {
         problems.push(`${prefix}/${label}: missing deployment:persona-prefix`);
       }
-      if (!entry.sections.some((sec) => sec.name === "kagari:constitution")) {
-        problems.push(`${prefix}/${label}: missing kagari:constitution`);
+      if (result.hasConstitution) {
+        if (entry.sections.some((sec) => sec.name === "harness:identity")) {
+          problems.push(`${prefix}/${label}: harness:identity was not stripped`);
+        }
+        if (!entry.sections.some((sec) => sec.name === "kagari:constitution")) {
+          problems.push(`${prefix}/${label}: missing kagari:constitution`);
+        }
+      } else if (entry.sections.some((sec) => sec.name === "kagari:constitution")) {
+        problems.push(`${prefix}/${label}: unexpected kagari:constitution when disabled`);
       }
     }
 
-    // 4. Per-tier byte caps & monotonic tier slimming (L2 < L1 < L0).
+    // 4. Byte caps on persona prefix and flat single-layer constitution.
     const personaSection = l0.sections.find((sec) => sec.name === "deployment:persona-prefix");
     if (personaSection !== undefined && personaSection.bytes > BYTE_CAPS.personaPrefix) {
       problems.push(
         `${prefix}: deployment:persona-prefix is ${personaSection.bytes}B (cap ${BYTE_CAPS.personaPrefix}B)`,
       );
     }
-    for (const [label, cap] of [
-      ["L0", BYTE_CAPS.L0],
-      ["L1", BYTE_CAPS.L1],
-      ["L2", BYTE_CAPS.L2],
-    ]) {
-      const constSec = result.tiers
-        .get(label)
-        .sections.find((sec) => sec.name === "kagari:constitution");
-      if (constSec === undefined) {
-        problems.push(`${prefix}/${label}: kagari:constitution section absent`);
-      } else if (constSec.bytes > cap) {
-        problems.push(
-          `${prefix}/${label}: kagari:constitution is ${constSec.bytes}B (cap ${cap}B)`,
-        );
+    if (result.hasConstitution) {
+      for (const [label, cap] of [
+        ["L0", BYTE_CAPS.L0],
+        ["L1", BYTE_CAPS.L1],
+        ["L2", BYTE_CAPS.L2],
+      ]) {
+        const constSec = result.tiers
+          .get(label)
+          .sections.find((sec) => sec.name === "kagari:constitution");
+        if (constSec === undefined) {
+          problems.push(`${prefix}/${label}: kagari:constitution section absent`);
+        } else if (constSec.bytes > cap) {
+          problems.push(
+            `${prefix}/${label}: kagari:constitution is ${constSec.bytes}B (cap ${cap}B)`,
+          );
+        }
       }
-    }
-    const l0ConstBytes = l0.sections.find((sec) => sec.name === "kagari:constitution")?.bytes ?? 0;
-    const l1ConstBytes = l1.sections.find((sec) => sec.name === "kagari:constitution")?.bytes ?? 0;
-    const l2ConstBytes = l2.sections.find((sec) => sec.name === "kagari:constitution")?.bytes ?? 0;
-    if (!(l2ConstBytes < l1ConstBytes && l1ConstBytes < l0ConstBytes)) {
-      problems.push(
-        `${prefix}: expected monotonic tier slimming L2 < L1 < L0 (got L2=${l2ConstBytes}B, L1=${l1ConstBytes}B, L0=${l0ConstBytes}B)`,
-      );
     }
 
     // 5. Portability & leak checks across all assembled tiers.
@@ -725,16 +718,7 @@ function checkInvariants(results) {
 
 const { check, outDir } = parseCliArgs(process.argv.slice(2));
 
-const [
-  presetMod,
-  constitutionMod,
-  skillsMod,
-  bashMod,
-  jobsMod,
-  toolGateMod,
-  webSearchMod,
-  reviewChildrenMod,
-] = await Promise.all([
+const [presetMod, constitutionMod, skillsMod, webSearchMod] = await Promise.all([
   import(pathToFileURL(PRESET_LIB).href),
   import(
     pathToFileURL(join(ROOT, "packages", "kagari", "lib", "plugins", "constitution", "index.js"))
@@ -743,36 +727,16 @@ const [
   import(
     pathToFileURL(join(ROOT, "packages", "kagari", "lib", "plugins", "skills", "index.js")).href
   ),
-  import(
-    pathToFileURL(join(ROOT, "packages", "kagari", "lib", "plugins", "bash", "index.js")).href
-  ),
-  import(
-    pathToFileURL(join(ROOT, "packages", "kagari", "lib", "plugins", "jobs", "index.js")).href
-  ),
-  import(
-    pathToFileURL(join(ROOT, "packages", "kagari", "lib", "plugins", "tool-gate", "index.js")).href
-  ),
   import(pathToFileURL(join(ROOT, "packages", "web", "search", "lib", "tool.js")).href),
-  import(
-    pathToFileURL(join(ROOT, "packages", "kagari", "lib", "plugins", "lib", "review-children.js"))
-      .href
-  ),
 ]);
 
 const plugins = {
   constitution: constitutionMod,
   skills: skillsMod,
-  bash: bashMod,
-  jobs: jobsMod,
-  toolGate: toolGateMod,
   webSearch: webSearchMod,
 };
 
-const inspectorSpec = TIER_SPECS.find((spec) => spec.label === "sidecar:inspector");
-reviewChildrenMod.markReviewChild(inspectorSpec.agent.id, "complete");
-
-// Isolate `DSH_HOME` so mounting `kagari-bash` never touches the host user's
-// `~/.dsh/scratch/ledger.sqlite` or triggers scratch GC against live sessions.
+// Isolate `DSH_HOME` so prompt assembly never touches the host user's `~/.dsh`.
 const isolatedDshHome = mkdtempSync(join(tmpdir(), "dsh-kagari-render-prompts-"));
 const prevDshHome = process.env.DSH_HOME;
 process.env.DSH_HOME = isolatedDshHome;
@@ -785,7 +749,6 @@ try {
     results.push(await assemblePreset(preset, plugins));
   }
 } finally {
-  reviewChildrenMod.clearReviewChild(inspectorSpec.agent.id);
   if (prevDshHome === undefined) delete process.env.DSH_HOME;
   else process.env.DSH_HOME = prevDshHome;
   rmSync(isolatedDshHome, { recursive: true, force: true });
