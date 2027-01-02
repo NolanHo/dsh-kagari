@@ -89,7 +89,17 @@ function readYaml(fileName: string, root: URL = PRESET_ROOT): unknown {
   });
 }
 
-const WORKSPACE_PRESET_PLUGINS: ReadonlySet<string> = new Set(["dsh-web-search/tool"]);
+const WORKSPACE_PRESET_PLUGINS: ReadonlySet<string> = new Set([
+  "dsh-web-search/tool",
+  "dsh-shell-policy/admission",
+  "dsh-kagari-skills",
+  "dsh-quality-gate",
+  "dsh-quality-gate/exit-guard",
+  "dsh-quality-gate/dirty-edit",
+  "dsh-quality-gate/blind-verifier",
+  "dsh-handoff",
+  "dsh-observation-pack",
+]);
 
 function resolveLocalNames(rows: readonly PresetPluginRow[]): PresetPluginRow[] {
   return rows.map((row) => {
@@ -189,36 +199,84 @@ export function loadPreset(config: KagariDeploymentConfig = {}): PresetDefinitio
   };
 }
 
-/** Load the kagari preset and its PTC variant. */
+/** Load the kagari, kagari-ptc, kagari-worker-ptc, and kagari-worker presets. */
 export function loadPresets(config: KagariDeploymentConfig = {}): PresetDefinition[] {
   const rawBasePlugins = readYaml("agent.cordis.yml");
   if (!Array.isArray(rawBasePlugins)) {
     throw new Error("kagari: agent.cordis.yml must be a plugin list");
   }
   const base = loadPreset(config);
-  const overrides = readYaml("ptc.yml");
-  if (!Array.isArray(overrides)) throw new Error("kagari: ptc.yml must be a plugin list");
-  const rawVariant = readYaml("ptc-preset.yml");
-  const variantMeta = isRecord(rawVariant) ? rawVariant : undefined;
+  const ptcOverrides = readYaml("ptc.yml");
+  if (!Array.isArray(ptcOverrides)) throw new Error("kagari: ptc.yml must be a plugin list");
+  const rawPtcMeta = readYaml("ptc-preset.yml");
+  const ptcMeta = isRecord(rawPtcMeta) ? rawPtcMeta : undefined;
+
+  const workerOverrides = readYaml("worker.yml");
+  if (!Array.isArray(workerOverrides)) throw new Error("kagari: worker.yml must be a plugin list");
+  const rawWorkerMeta = readYaml("worker-preset.yml");
+  const workerMeta = isRecord(rawWorkerMeta) ? rawWorkerMeta : undefined;
+
+  const workerPtcOverrides = readYaml("worker-ptc.yml");
+  if (!Array.isArray(workerPtcOverrides)) {
+    throw new Error("kagari: worker-ptc.yml must be a plugin list");
+  }
+  const rawWorkerPtcMeta = readYaml("worker-ptc-preset.yml");
+  const workerPtcMeta = isRecord(rawWorkerPtcMeta) ? rawWorkerPtcMeta : undefined;
+
+  const workerBaseRows = mergeRows(
+    rawBasePlugins as PresetPluginRow[],
+    workerOverrides as PresetPluginRow[],
+  );
+
   return [
     base,
     {
       id: "kagari-ptc",
-      name: typeof variantMeta?.name === "string" ? variantMeta.name : "篝火模式（PTC）",
+      name: typeof ptcMeta?.name === "string" ? ptcMeta.name : "篝火模式（PTC）",
       description:
-        typeof variantMeta?.description === "string"
-          ? variantMeta.description
+        typeof ptcMeta?.description === "string"
+          ? ptcMeta.description
           : "kagari 的 PTC 变体：模型通过一个程序调用工具，用于与直接调用对比。",
       order:
-        typeof variantMeta?.order === "number" && Number.isSafeInteger(variantMeta.order)
-          ? variantMeta.order
+        typeof ptcMeta?.order === "number" && Number.isSafeInteger(ptcMeta.order)
+          ? ptcMeta.order
           : 13,
       plugins: applyDeploymentConfig(
         resolveLocalNames(
-          mergeRows(rawBasePlugins as PresetPluginRow[], overrides as PresetPluginRow[]),
+          mergeRows(rawBasePlugins as PresetPluginRow[], ptcOverrides as PresetPluginRow[]),
         ),
         config,
       ),
+    },
+    {
+      id: "kagari-worker-ptc",
+      name:
+        typeof workerPtcMeta?.name === "string" ? workerPtcMeta.name : "篝火 Worker（PTC 推荐）",
+      description:
+        typeof workerPtcMeta?.description === "string"
+          ? workerPtcMeta.description
+          : "面向 Supermesh workerPreset 的推荐执行内核（纯 PTC + report(ready) 两段式前置验真）。",
+      order:
+        typeof workerPtcMeta?.order === "number" && Number.isSafeInteger(workerPtcMeta.order)
+          ? workerPtcMeta.order
+          : 14,
+      plugins: applyDeploymentConfig(
+        resolveLocalNames(mergeRows(workerBaseRows, workerPtcOverrides as PresetPluginRow[])),
+        config,
+      ),
+    },
+    {
+      id: "kagari-worker",
+      name: typeof workerMeta?.name === "string" ? workerMeta.name : "篝火 Worker（Native）",
+      description:
+        typeof workerMeta?.description === "string"
+          ? workerMeta.description
+          : "面向 Supermesh workerPreset 的高可靠编码执行内核（Native 工具调用）。",
+      order:
+        typeof workerMeta?.order === "number" && Number.isSafeInteger(workerMeta.order)
+          ? workerMeta.order
+          : 15,
+      plugins: applyDeploymentConfig(resolveLocalNames(workerBaseRows), config),
     },
   ];
 }

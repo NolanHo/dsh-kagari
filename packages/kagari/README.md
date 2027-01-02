@@ -169,7 +169,7 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 
 ## 随包技能
 
-有些规则属于 kagari 自己，而不是某台机器：开发 SOP 是最明显的一例。它们放在 `presets/kagari/skills/<name>/`，由 `kagari-skills` 插件注册成一个技能提供方（`ctx.skills.registerProvider`），下载即得，不依赖第二个仓库。
+有些规则属于 kagari 自己，而不是某台机器：开发 SOP 是最明显的一例。它们独立封装在 [`packages/harness/skills/`](../harness/skills/README.md)（`dsh-kagari-skills`），由 `kagari-skills` 插件行注册成技能提供方（`ctx.skills.registerProvider`），既随 `dsh-kagari` 交付，也可以单独挂载到官方 `standard` / `ptc` 等任意 preset。
 
 - 一个技能就是一个目录：`SKILL.md`（frontmatter 带 `name` / `description`，正文是提示词）加上它的子文件；子文件留在磁盘上，模型通过 `resourceBase` 按需读。
 - 排名 600，与内置技能同级：项目内的技能（rank 更低）仍然优先，用户的 `~/.dsh/skills` 不会覆盖它。
@@ -281,7 +281,7 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json --no
 - **AgentPort 与 kagari 同仓库，仍是独立子包**：`packages/agentport` 有自己的 `package.json` 与 bundle patch，可脱离 kagari 独立安装；同时 `dsh-kagari` 将其作为依赖打包并通过 `patches/agentport.cordis.patch.yml` 自动挂载，安装 `dsh-kagari` 时不要重复链接 `packages/agentport`。
 - **目标域、PTC 豁免与提问交互属于 better 插件族**：`dsh-better-goal`（域）、`dsh-better-ptc`（PTC deadline 豁免）与 `dsh-better-ask-user`（24/7 提问）作为依赖安装，kagari 只组合，不复制实现；上下文交接与无损归档由消融实证的 `kagari-handoff` + `kagari-observation-pack` 原生提供。`dsh-better-goal` 拒绝在原生 goal 服务仍在时挂载（直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled；`dsh-better-ask-user` 替换官方 Web 卡片并 shadow `ask_user_question`，所以 host 层禁用 `ui-user-questions` 同时 preset 层保留 `tool-ask-user`。
 - AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；调度直接复用官方 `tool-subagent` / `tool-subagent-control`。
-- **宪法与通用技能都在本仓库**：`kagari:constitution` 的可移植层、`presets/kagari/skills/` 的随包技能与设计宪章 [`docs/HARNESS_DESIGN.md`](../../docs/HARNESS_DESIGN.md) 均随包发布。
+- **宪法与通用技能都在本仓库**：`kagari:constitution` 的可移植层、`packages/harness/skills/`（`dsh-kagari-skills`）的随包技能与设计宪章 [`docs/HARNESS_DESIGN.md`](../../docs/HARNESS_DESIGN.md) 均随包发布。
 - 本机特有的私有技能（例如 `secrets`）留在宿主技能目录，宪法路由表通过运行时 `ctx.skills.snapshot()` 按存在性动态挂载。
 
 ## 边界与未实现
@@ -316,6 +316,6 @@ pnpm run telemetry -- --days 14   # 只读分析本地 DSH JSONL / .jsonl.zstd �
 
 ## 许可与致谢
 
-本仓库采用 **Apache-2.0**，见 [LICENSE](../../LICENSE) 与 [NOTICE](../../NOTICE)。`packages/agentport` 并入前以 MIT 发布，其原始声明保留在 [NOTICE](../../NOTICE) 与该子包的 LICENSE。预设里的官方行来自 DeepSeek Harness（MIT）；`presets/kagari/skills/` 下的随包技能与 `presets/kagari/roles/` 下的角色正文在本仓库维护，历史来源版权说明见 [NOTICE](../../NOTICE)；`dsh-better-goal` / `dsh-better-compact` / `dsh-better-ptc` / `dsh-better-ask-user` 按各自 Apache-2.0 使用。本仓库与 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 同源，互相借鉴思想，实现各自独立。
+本仓库采用 **Apache-2.0**，见 [LICENSE](../../LICENSE) 与 [NOTICE](../../NOTICE)。`packages/agentport` 并入前以 MIT 发布，其原始声明保留在 [NOTICE](../../NOTICE) 与该子包的 LICENSE。预设里的官方行来自 DeepSeek Harness（MIT）；`packages/harness/skills/skills/` 下的随包技能在本仓库维护，历史来源版权说明见 [NOTICE](../../NOTICE)；`dsh-better-goal` / `dsh-better-compact` / `dsh-better-ptc` / `dsh-better-ask-user` 按各自 Apache-2.0 使用。本仓库与 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 同源，互相借鉴思想，实现各自独立。
 
 名字致敬：`kagari` 取自 Key《Rewrite》Moon 线的女主角「篝」，仅借用意象，与 Key 无关联。

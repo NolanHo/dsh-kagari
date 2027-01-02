@@ -190,7 +190,7 @@ test("apply suppresses auto-generated settings and hot-reloads presets on loader
   assert.deepEqual(settingsCalls, [{ opts: { auto: false }, owner: fiber }]);
   assert.deepEqual(
     [...activePresets.keys()].sort((a, b) => a.localeCompare(b)),
-    ["kagari", "kagari-ptc"],
+    ["kagari", "kagari-ptc", "kagari-worker", "kagari-worker-ptc"],
   );
   assert.equal(
     findRow(activePresets.get("kagari").plugins, "kagari-exit-guard").config.guardJobs,
@@ -209,7 +209,7 @@ test("apply suppresses auto-generated settings and hot-reloads presets on loader
   listeners.get("loader/volatile-update")();
   await new Promise((r) => setTimeout(r, 20));
 
-  for (const id of ["kagari", "kagari-ptc"]) {
+  for (const id of ["kagari", "kagari-ptc", "kagari-worker", "kagari-worker-ptc"]) {
     assert.equal(
       findRow(activePresets.get(id).plugins, "kagari-exit-guard").config.guardJobs,
       true,

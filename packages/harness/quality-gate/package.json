@@ -1,0 +1,77 @@
+{
+  "name": "dsh-quality-gate",
+  "version": "0.1.0",
+  "description": "Composable delivery quality gate suite for any DeepSeek Harness preset or Supermesh Worker: zero-LLM dirty-edit guard, clean-slate adversarial blind verifier, and subagent exit guard.",
+  "keywords": [
+    "blind-verifier",
+    "cordis",
+    "deepseek-harness",
+    "dirty-edit-guard",
+    "dsh",
+    "harness",
+    "quality-gate",
+    "supermesh"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NolanHo/dsh-kagari.git",
+    "directory": "packages/harness/quality-gate"
+  },
+  "files": [
+    "lib",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./scope": {
+      "types": "./lib/scope.d.ts",
+      "default": "./lib/scope.js"
+    },
+    "./dirty-edit": {
+      "types": "./lib/dirty-edit.d.ts",
+      "default": "./lib/dirty-edit.js"
+    },
+    "./blind-verifier": {
+      "types": "./lib/blind-verifier.d.ts",
+      "default": "./lib/blind-verifier.js"
+    },
+    "./exit-guard": {
+      "types": "./lib/exit-guard.d.ts",
+      "default": "./lib/exit-guard.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "rm -rf lib && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-llm": "0.4.0-rc.2",
+    "@deepseek-ai/schemastery": "^3.20.0",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": ">=0.4.0-rc.2 <0.4.1",
+    "@deepseek-ai/schemastery": "^3.20.0"
+  },
+  "engines": {
+    "dsh": ">=0.4.0-rc.2 <0.4.1",
+    "node": ">=20"
+  }
+}

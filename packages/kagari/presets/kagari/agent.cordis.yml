@@ -73,7 +73,7 @@
 
 # Transparent command safety gate for hosts running without container/bwrap sandboxing.
 - id: kagari-admission
-  name: ./plugins/admission/index.js
+  name: dsh-shell-policy/admission
 
 # ── skills ──────────────────────────────────────────────────────────────────
 
@@ -81,7 +81,7 @@
   name: "@deepseek-ai/dsh-skill-filesystem"
 
 - id: kagari-skills
-  name: ./plugins/skills/index.js
+  name: dsh-kagari-skills
 
 - id: tool-skill
   name: "@deepseek-ai/dsh-tool-skill"
@@ -132,20 +132,21 @@
     toolName: subagent_fork
 
 - id: kagari-exit-guard
-  name: ./plugins/exit-guard/index.js
+  name: dsh-quality-gate/exit-guard
   config:
     enabled: true
     guardJobs: false
     maxWaitMs: 1800000
 
 - id: kagari-dirty-edit-guard
-  name: ./plugins/dirty-edit-guard/index.js
+  name: dsh-quality-gate/dirty-edit
   config:
     enabled: true
     maxNudges: 2
+    supermeshReportGate: true
 
 - id: kagari-blind-verifier
-  name: ./plugins/blind-verifier/index.js
+  name: dsh-quality-gate/blind-verifier
   config:
     enabled: true
     triggerMode: goal-exit-or-code-changes
@@ -155,6 +156,7 @@
     maxReviews: 2
     timeoutMs: 360000
     model: deepseek-flash
+    supermeshReportGate: true
 
 # ── conversation utilities ──────────────────────────────────────────────────
 
@@ -191,7 +193,7 @@
     toolResultPruner: true
   config:
     - id: kagari-handoff
-      name: ./plugins/handoff/index.js
+      name: dsh-handoff
       config:
         targetCeilingTokens: 600000
         retainRecentTokens: 160000
@@ -202,7 +204,7 @@
       name: "@deepseek-ai/dsh-command-compact"
 
     - id: kagari-observation-pack
-      name: ./plugins/observation-pack/index.js
+      name: dsh-observation-pack
       config:
         enabled: true
         thresholdBytes: 24576

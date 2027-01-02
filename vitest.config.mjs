@@ -2,6 +2,10 @@ export default {
   test: {
     projects: [
       "packages/agentport",
+      "packages/harness/handoff",
+      "packages/harness/observation-pack",
+      "packages/harness/quality-gate",
+      "packages/harness/skills",
       "packages/hub/host",
       "packages/memory",
       "packages/session/micro-compact",

@@ -30,12 +30,40 @@ const EXTRACTED_PLUGINS = [
     path: join(WORKSPACE_PACKAGES, "tools", "code-structure", "src", "index.ts"),
   },
   {
+    label: "dsh-shell-policy/admission.ts",
+    path: join(WORKSPACE_PACKAGES, "tools", "shell-policy", "src", "admission.ts"),
+  },
+  {
     label: "dsh-web-search/tool/index.ts",
     path: join(WORKSPACE_PACKAGES, "web", "search", "src", "tool", "index.ts"),
   },
   {
     label: "dsh-session-micro-compact/index.ts",
     path: join(WORKSPACE_PACKAGES, "session", "micro-compact", "src", "index.ts"),
+  },
+  {
+    label: "dsh-observation-pack/index.ts",
+    path: join(WORKSPACE_PACKAGES, "harness", "observation-pack", "src", "index.ts"),
+  },
+  {
+    label: "dsh-kagari-skills/index.ts",
+    path: join(WORKSPACE_PACKAGES, "harness", "skills", "src", "index.ts"),
+  },
+  {
+    label: "dsh-quality-gate/index.ts",
+    path: join(WORKSPACE_PACKAGES, "harness", "quality-gate", "src", "index.ts"),
+  },
+  {
+    label: "dsh-quality-gate/dirty-edit.ts",
+    path: join(WORKSPACE_PACKAGES, "harness", "quality-gate", "src", "dirty-edit.ts"),
+  },
+  {
+    label: "dsh-quality-gate/blind-verifier.ts",
+    path: join(WORKSPACE_PACKAGES, "harness", "quality-gate", "src", "blind-verifier.ts"),
+  },
+  {
+    label: "dsh-quality-gate/exit-guard.ts",
+    path: join(WORKSPACE_PACKAGES, "harness", "quality-gate", "src", "exit-guard.ts"),
   },
 ];
 

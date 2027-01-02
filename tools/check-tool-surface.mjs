@@ -41,6 +41,10 @@ const EXTRACTED_TOOL_PLUGINS = [
 const EXTRACTED_MODEL_TEXT_DIRS = [
   "packages/tools/shell-policy/src",
   "packages/session/micro-compact/src",
+  "packages/harness/observation-pack/src",
+  "packages/harness/handoff/src",
+  "packages/harness/quality-gate/src",
+  "packages/harness/skills/src",
 ];
 
 function walkMarkdown(dir) {
@@ -57,7 +61,11 @@ function walkMarkdown(dir) {
 const PROMPT_SOURCES = [
   "packages/kagari/presets/kagari/agent.cordis.yml",
   "packages/kagari/presets/kagari/preset.yml",
-  ...walkMarkdown("packages/kagari/presets/kagari/skills"),
+  "packages/kagari/presets/kagari/worker.yml",
+  "packages/kagari/presets/kagari/worker-preset.yml",
+  "packages/kagari/presets/kagari/worker-ptc.yml",
+  "packages/kagari/presets/kagari/worker-ptc-preset.yml",
+  ...walkMarkdown("packages/harness/skills/skills"),
   "packages/kagari/README.md",
   "docs/architecture.md",
 ];

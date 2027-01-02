@@ -67,6 +67,7 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 | 分类           | 目录                                                   | 包                                                                                              |
 | :------------- | :----------------------------------------------------- | :---------------------------------------------------------------------------------------------- |
 | KAGARI 整合包  | [`packages/kagari`](packages/kagari/README.md)         | `dsh-kagari`                                                                                    |
+| 通用质量内核   | `packages/harness/*`                                   | `dsh-observation-pack`, `dsh-handoff`, `dsh-quality-gate`, `dsh-kagari-skills`                  |
 | 分层记忆       | [`packages/memory`](packages/memory/README.md)         | `dsh-kagari-memory`                                                                             |
 | 外部子代理桥接 | [`packages/agentport`](packages/agentport/README.md)   | `dsh-agentport`                                                                                 |
 | 检索后端       | [`packages/web/search`](packages/web/search/README.md) | `dsh-web-search`                                                                                |

@@ -80,11 +80,11 @@ test("loads the kagari preset definition with official primitives and ablation-p
   assert.doesNotMatch(text, /\/root\/code/);
 });
 
-test("enforces docs/HARNESS_DESIGN.md restraint invariants across kagari and kagari-ptc", () => {
+test("enforces docs/HARNESS_DESIGN.md restraint invariants across all kagari & worker presets", () => {
   const presets = loadPresets();
   assert.deepEqual(
     presets.map((p) => p.id),
-    ["kagari", "kagari-ptc"],
+    ["kagari", "kagari-ptc", "kagari-worker-ptc", "kagari-worker"],
     "RL preset belongs exclusively in dsh-headless-rl",
   );
 
@@ -155,17 +155,17 @@ test("resolves every local plugin entry to an existing compiled file", () => {
   for (const url of local) assert.ok(existsSync(fileURLToPath(url)), url);
   for (const suffix of [
     "/plugins/constitution/index.js",
-    "/plugins/skills/index.js",
-    "/plugins/admission/index.js",
-    "/plugins/exit-guard/index.js",
-    "/plugins/dirty-edit-guard/index.js",
-    "/plugins/blind-verifier/index.js",
-    "/plugins/handoff/index.js",
-    "/plugins/observation-pack/index.js",
+    "/packages/harness/skills/lib/index.js",
+    "/packages/tools/shell-policy/lib/admission.js",
+    "/packages/harness/quality-gate/lib/exit-guard.js",
+    "/packages/harness/quality-gate/lib/dirty-edit.js",
+    "/packages/harness/quality-gate/lib/blind-verifier.js",
+    "/packages/harness/handoff/lib/index.js",
+    "/packages/harness/observation-pack/lib/index.js",
   ]) {
     assert.ok(
       local.some((url) => url.endsWith(suffix)),
-      `missing local plugin ${suffix}`,
+      `missing resolved preset plugin ${suffix}`,
     );
   }
 });
@@ -184,27 +184,40 @@ test("evaluates !!js scalars in the preset source", () => {
   assert.ok(disabled.every((value) => typeof value === "boolean"));
 });
 
-test("kagari-ptc swaps to tool-registry-ptc and disables static kagari-constitution", () => {
-  const [base, variant] = loadPresets();
+test("kagari-ptc and kagari-worker-ptc swap to tool-registry-ptc and disable static kagari-constitution", () => {
+  const [base, variant, workerPtc, workerNative] = loadPresets();
   assert.equal(base.id, "kagari");
   assert.equal(variant.id, "kagari-ptc");
+  assert.equal(workerPtc.id, "kagari-worker-ptc");
+  assert.equal(workerNative.id, "kagari-worker");
   assert.notEqual(variant.order, base.order);
 
   assert.equal(findRow(base.plugins, "kagari-constitution")?.disabled, undefined);
   assert.equal(findRow(variant.plugins, "kagari-constitution")?.disabled, true);
+  assert.equal(findRow(workerPtc.plugins, "kagari-constitution")?.disabled, true);
+  assert.equal(findRow(workerNative.plugins, "kagari-constitution")?.disabled, true);
   assert.equal(findRow(base.plugins, "tool-registry-ptc"), undefined);
+  assert.equal(findRow(workerNative.plugins, "tool-registry-ptc"), undefined);
   assert.equal(
     findRow(variant.plugins, "tool-registry-ptc")?.name,
     "@deepseek-ai/dsh-tool-registry-ptc",
   );
-  // Structural guards remain active in both Standard and PTC.
-  for (const id of [
-    "kagari-dirty-edit-guard",
-    "kagari-blind-verifier",
-    "kagari-handoff",
-    "kagari-observation-pack",
-  ]) {
-    assert.ok(findRow(variant.plugins, id), `kagari-ptc must keep ${id}`);
+  assert.equal(
+    findRow(workerPtc.plugins, "tool-registry-ptc")?.name,
+    "@deepseek-ai/dsh-tool-registry-ptc",
+  );
+  assert.deepEqual(findRow(workerPtc.plugins, "kagari-skills")?.config?.exclude, ["delivery"]);
+  assert.doesNotMatch(findRow(workerPtc.plugins, "persona")?.config?.prefix, /24\/7/);
+  // Structural guards remain active in Standard, PTC, and Supermesh Worker presets.
+  for (const preset of [variant, workerPtc, workerNative]) {
+    for (const id of [
+      "kagari-dirty-edit-guard",
+      "kagari-blind-verifier",
+      "kagari-handoff",
+      "kagari-observation-pack",
+    ]) {
+      assert.ok(findRow(preset.plugins, id), `${preset.id} must keep ${id}`);
+    }
   }
 });
 
@@ -224,8 +237,8 @@ test("hands the goal domain to dsh-better-goal and keeps 64 KiB spill ceiling", 
   assert.equal(goal?.config?.roundLimit, 1024);
 });
 
-test("applyDeploymentConfig recurses into cordis:group rows and forwards all configurable plugins across both presets", () => {
-  const [base, variant] = loadPresets({
+test("applyDeploymentConfig recurses into cordis:group rows and forwards all configurable plugins across all presets", () => {
+  const presets = loadPresets({
     persona: { appendPrefix: "Keep changes surgical." },
     admission: { blockDetachedProcess: true },
     exitGuard: { guardJobs: true, maxWaitMs: 600_000 },
@@ -237,7 +250,7 @@ test("applyDeploymentConfig recurses into cordis:group rows and forwards all con
     plugins: { "kagari-exit-guard": { enabled: false } },
   });
 
-  for (const preset of [base, variant]) {
+  for (const preset of presets) {
     assert.match(findRow(preset.plugins, "persona").config.prefix, /Keep changes surgical\./);
     assert.equal(findRow(preset.plugins, "kagari-admission").config.blockDetachedProcess, true);
     assert.equal(findRow(preset.plugins, "kagari-exit-guard").config.guardJobs, true);

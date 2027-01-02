@@ -1,13 +1,9 @@
 /**
- * Rule definitions and command evaluation for `kagari-admission`.
- * @module plugins/admission/rules
+ * Rule definitions and command evaluation for `dsh-shell-policy/admission`.
+ * @module dsh-shell-policy/admission-rules
  */
 
-import {
-  type AdmissionVerdict,
-  judgeShellStatements,
-  parseShellStatements,
-} from "dsh-shell-policy";
+import { type AdmissionVerdict, judgeShellStatements, parseShellStatements } from "./index.ts";
 
 export interface AdmissionRuleConfig {
   readonly id: string;
@@ -18,12 +14,26 @@ export interface AdmissionRuleConfig {
   readonly reason: string;
 }
 
+export interface AdmissionScopeConfig {
+  /** Only evaluate commands for these preset ids when mounted globally. */
+  readonly includePresets?: readonly string[];
+  /** Skip these preset ids when mounted globally (defaults to `["chat"]`). */
+  readonly excludePresets?: readonly string[];
+  /**
+   * Which Supermesh roles to enforce when mounted at Host root level
+   * (defaults to `["worker"]` so `reception`/`orchestrator`/`manager` are unaffected).
+   */
+  readonly supermeshRoles?: readonly ("reception" | "orchestrator" | "manager" | "worker")[];
+}
+
 export interface AdmissionPluginConfig {
+  readonly enabled?: boolean;
   readonly rules?: readonly AdmissionRuleConfig[];
   readonly heldTtlMs?: number;
   readonly blockDetachedProcess?: boolean;
   readonly closedBookMode?: boolean;
   readonly strictRlHygiene?: boolean;
+  readonly scope?: AdmissionScopeConfig;
 }
 
 export interface CommandEvaluateOptions {
@@ -86,17 +96,7 @@ export const DEFAULT_RULES: readonly AdmissionRuleConfig[] = [
   {
     // Detaching leaves a process nothing observes; a managed job settles, streams
     // and survives the turn — so a local detach is refused outright instead of
-    // held. A held rule is only as strong as the model's willingness to release
-    // it, and the release had become a reflex.
-    //
-    // `unless` keeps the rule honest about what it can actually manage: a detach
-    // nested inside a remote invocation (ssh, a container exec, a scheduler CLI)
-    // starts a process on another machine, where no DSH job can reach it and
-    // run_in_background is not an alternative.
-    //
-    // The pattern only matches the word in COMMAND POSITION (start, after `;` `&`
-    // `|`, or after shell keywords), because a forbidden rule has no escape: a
-    // grep for the word, or a heredoc quoting it, must not be blocked forever.
+    // held. Detach inside a remote invocation (ssh, container exec, scheduler) is exempt.
     id: "detached-process",
     pattern:
       "(?:^|[;&|]|\\bthen\\b|\\bdo\\b|\\belse\\b|\\bexec\\b)\\s*(?:[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*\\b(?:nohup|disown)\\b",
@@ -106,10 +106,7 @@ export const DEFAULT_RULES: readonly AdmissionRuleConfig[] = [
       "detaching a local background process; use run_in_background (a managed job) instead — a detach inside a remote command is exempt",
   },
   {
-    // A long sleep prints nothing, so a live wait renders exactly like a dead
-    // one: neither the owner nor the model can tell "still working" from
-    // "hung" until it ends, and the owner's only recourse is to interrupt.
-    // Held rather than forbidden: a deliberate wait can still be released.
+    // A long sleep prints nothing, so a live wait renders like a hung command.
     id: "silent-wait",
     pattern:
       "\\bsleep\\s+(?:0*(?:[6-9]\\d|[1-9]\\d{2,})(?:\\.\\d+)?s?|0*[1-9]\\d*(?:\\.\\d+)?[mhd]|0*\\.(?:[1-9]\\d*|0[2-9]\\d*)h|0*\\.(?:[1-9]\\d*|0[1-9]\\d*|00[1-9]\\d*)d)\\b",
@@ -119,10 +116,6 @@ export const DEFAULT_RULES: readonly AdmissionRuleConfig[] = [
       "start it as a background job when the wait itself must be watchable",
   },
   {
-    // The pathology: a producer is started, then a poll loop is wrapped in its
-    // own deadline. Nothing inside the loop can see the producer die, so it
-    // burns the whole wrapper — an hour of turn spent on a fact already false.
-    // `job_output({ job_id, match })` answers that question from the job's own settle event.
     id: "poll-loop",
     pattern: "\\btimeout\\s+\\d{3,}[^\\n]*\\b(?:while|until)\\b[^\\n]*\\bsleep\\b",
     policy: "held",
@@ -138,13 +131,9 @@ export const DEFAULT_RULES: readonly AdmissionRuleConfig[] = [
   },
 ];
 
-/** Test one compiled rule; a stateful `g`/`y` flag must not skip the next check. */
 function matches(rule: CompiledRule, command: string): boolean {
   rule.regex.lastIndex = 0;
   if (!rule.regex.test(command)) return false;
-  // `unless` is the escape hatch the rule itself defines: a rule about local
-  // detachment must not fire on a command that detaches inside another machine,
-  // where the job registry cannot reach the process at all.
   if (rule.unlessRegex === undefined) return true;
   rule.unlessRegex.lastIndex = 0;
   return !rule.unlessRegex.test(command);
@@ -155,7 +144,7 @@ function matches(rule: CompiledRule, command: string): boolean {
  * built-in rules, or custom regex rules when explicitly configured via `config.rules`.
  */
 export function createCommandEvaluator(
-  config: AdmissionPluginConfig,
+  config: AdmissionPluginConfig = {},
 ): (command: string, options?: CommandEvaluateOptions) => AdmissionVerdict | undefined {
   const configuredRules =
     Array.isArray(config.rules) && config.rules.length > 0 ? config.rules : undefined;
@@ -188,11 +177,19 @@ export function createCommandEvaluator(
         ? undefined
         : { policy: rule.policy, id: rule.id, reason: rule.reason };
     }
-    const verdict = judgeShellStatements(parseShellStatements(command), {
+    return judgeShellStatements(parseShellStatements(command), {
       remoteHost: options.remoteHost === true || !blockDetached,
       closedBookMode: options.closedBookMode ?? defaultClosedBookMode,
       strictRlHygiene: options.strictRlHygiene ?? defaultStrictRlHygiene,
     });
-    return verdict;
   };
+}
+
+/** Evaluate `command` against the built-in admission rule set. */
+export function evaluate(
+  command: string,
+  rules: readonly AdmissionRuleConfig[] = DEFAULT_RULES,
+  options: CommandEvaluateOptions = {},
+): AdmissionVerdict | undefined {
+  return createCommandEvaluator(rules === DEFAULT_RULES ? {} : { rules })(command, options);
 }

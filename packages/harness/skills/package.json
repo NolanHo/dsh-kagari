@@ -1,0 +1,60 @@
+{
+  "name": "dsh-kagari-skills",
+  "version": "0.1.0",
+  "description": "Portable engineering SOP skills provider (dev-sop, git-workflow, code-search, delivery, remote-ops, search-sop, skill-search) mountable on any DeepSeek Harness preset.",
+  "keywords": [
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "harness",
+    "skills",
+    "sop"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NolanHo/dsh-kagari.git",
+    "directory": "packages/harness/skills"
+  },
+  "files": [
+    "lib",
+    "skills",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "rm -rf lib && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "yaml": "^2.9.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/schemastery": "^3.20.0",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.0.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "^3.20.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
